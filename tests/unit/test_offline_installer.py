@@ -78,6 +78,15 @@ class OfflineInstallerTests(unittest.TestCase):
         self.assertIn("lista sum nie obejmuje całego payloadu", source)
         self.assertIn("pip install --no-index --no-deps", source)
         self.assertIn("python3 -m venv", source)
+        self.assertIn(
+            "gsettings get org.gnome.shell disable-user-extensions",
+            source,
+        )
+        self.assertIn("instalator nie zmienia tego ustawienia", source)
+        self.assertNotIn(
+            "gsettings set org.gnome.shell disable-user-extensions",
+            source,
+        )
         self.assertIn("$HOME/.local/share/copypastebin", source)
         self.assertNotIn("schemas/gschemas.compiled", source)
         self.assertIn("$HOME/.local/share/gnome-shell/extensions", source)
