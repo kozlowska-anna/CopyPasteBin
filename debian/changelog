@@ -1,3 +1,13 @@
+copypastebin (1.2.3-1~test1) resolute; urgency=medium
+
+  * Detect sentence-final email addresses without widening match boundaries.
+  * Report globally disabled GNOME Shell user extensions without changing the
+    setting.
+  * Activate an already open clipboard editor, with a truthful fallback
+    warning when window activation cannot be confirmed.
+
+ -- Anna Kozłowska <copypastebin@op.pl>  Sat, 28 Nov 2026 00:00:00 +0100
+
 copypastebin (1.2.2-1) resolute; urgency=medium
 
   * Remove the unsupported wl-paste polling watcher, its systemd user service,

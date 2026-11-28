@@ -26,6 +26,7 @@
     <binary>cpb</binary>
   </provides>
   <releases>
+    <release version="1.2.3" date="2026-11-28"/>
     <release version="1.2.2" date="2026-11-22"/>
     <release version="1.2.1" date="2026-11-08"/>
     <release version="1.2" date="2026-11-01"/>
