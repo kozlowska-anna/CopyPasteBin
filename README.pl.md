@@ -204,10 +204,12 @@ CopyPasteBin powinien uruchomić się automatycznie.
 Aby zaktualizować instalację archiwalną, uruchom `./install.sh` z nowej paczki.
 Instalacja z PPA otrzymuje aktualizacje przez zwykły mechanizm APT. Ręcznie
 zainstalowane pakiety DEB aktualizuj przez APT z trzema nowymi, zgodnymi
-plikami. Aktualizacja i usuwanie zachowują prywatną konfigurację użytkownika
-oraz trwałe metadane historii wraz z technicznym HMAC, lecz nie sesyjną listę
-ostatnio skopiowanych tekstów. Lista ta istnieje wyłącznie w pamięci procesu i
-znika po zakończeniu procesu lub sesji.
+plikami. Po każdej aktualizacji pakietu rozszerzenia wyloguj się i zaloguj
+ponownie; samo wyłączenie i włączenie rozszerzenia nie gwarantuje załadowania
+nowego kodu przez GNOME Shell. Aktualizacja i usuwanie zachowują prywatną
+konfigurację użytkownika oraz trwałe metadane historii wraz z technicznym HMAC,
+lecz nie sesyjną listę ostatnio skopiowanych tekstów. Lista ta istnieje
+wyłącznie w pamięci procesu i znika po zakończeniu procesu lub sesji.
 
 ### Informacje o nowych wersjach
 
