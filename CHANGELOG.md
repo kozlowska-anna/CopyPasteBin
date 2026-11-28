@@ -4,6 +4,22 @@ Wszystkie istotne zmiany CopyPasteBin są zapisywane w tym pliku.
 
 **Polski** | [English](CHANGELOG.en.md)
 
+## [Niewydane]
+
+### Bezpieczeństwo
+
+- adres e-mail jest wykrywany także bezpośrednio przed końcową interpunkcją
+  zdania, przy zachowaniu dokładnego zakresu detekcji i odrzucaniu dalszego
+  ciągu domeny.
+
+### Użyteczność
+
+- ponowna jawna akcja otwarcia działającego edytora próbuje przenieść jego
+  właściwe okno GTK na pierwszy plan i pokazuje prawdziwe ostrzeżenie, jeśli
+  aktywacja się nie powiedzie;
+- kontrola zgodności instalatora informuje o globalnym ustawieniu GNOME
+  `disable-user-extensions=true`, ale go nie zmienia.
+
 ## [1.2.2] - 2026-11-22
 
 ### Usunięto

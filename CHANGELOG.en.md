@@ -4,6 +4,21 @@ All notable CopyPasteBin changes are recorded in this file.
 
 [Polski](CHANGELOG.md) | **English**
 
+## [Unreleased]
+
+### Security
+
+- an email address is detected immediately before sentence-final punctuation
+  while retaining the exact detection range and rejecting a continued domain
+  suffix.
+
+### Usability
+
+- another explicit request to open the running editor attempts to activate its
+  matching GTK window and shows a truthful warning if activation fails;
+- the installer compatibility check reports GNOME's global
+  `disable-user-extensions=true` setting without changing it.
+
 ## [1.2.2] - 2026-11-22
 
 ### Removed
