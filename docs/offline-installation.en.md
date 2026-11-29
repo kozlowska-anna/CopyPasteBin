@@ -30,9 +30,11 @@ sudo apt install copypastebin
 ```
 
 APT installs three matching packages: `copypastebin`, `copypastebin-backend`,
-and `gnome-shell-extension-copypastebin`. Log out, log back in to GNOME
-Wayland, and choose **CopyPasteBin** from the application menu. Later releases
-arrive through the normal APT update workflow.
+and `gnome-shell-extension-copypastebin`. After installation and after every
+extension-package update, log out and back in to GNOME Wayland so GNOME Shell
+loads the new code. Disabling and re-enabling the extension alone does not
+guarantee that its modules are reloaded. Then choose **CopyPasteBin** from the
+application menu. Later releases arrive through the normal APT update workflow.
 
 Remove the application-owned code with:
 

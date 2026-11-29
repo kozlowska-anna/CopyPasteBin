@@ -78,6 +78,15 @@ class OfflineInstallerTests(unittest.TestCase):
         self.assertIn("lista sum nie obejmuje całego payloadu", source)
         self.assertIn("pip install --no-index --no-deps", source)
         self.assertIn("python3 -m venv", source)
+        self.assertIn(
+            "gsettings get org.gnome.shell disable-user-extensions",
+            source,
+        )
+        self.assertIn("instalator nie zmienia tego ustawienia", source)
+        self.assertNotIn(
+            "gsettings set org.gnome.shell disable-user-extensions",
+            source,
+        )
         self.assertIn("$HOME/.local/share/copypastebin", source)
         self.assertNotIn("schemas/gschemas.compiled", source)
         self.assertIn("$HOME/.local/share/gnome-shell/extensions", source)
@@ -208,7 +217,8 @@ class OfflineInstallerTests(unittest.TestCase):
                 self.assertNotIn(forbidden, source)
 
     def test_release_version_is_consistent(self):
-        expected = "1.2.2"
+        expected = "1.2.4"
+        stable_version = "1.2.2"
         self.assertIn(f'version = "{expected}"', PYPROJECT.read_text(encoding="utf-8"))
         self.assertIn(
             f'__version__ = "{expected}"',
@@ -226,10 +236,10 @@ class OfflineInstallerTests(unittest.TestCase):
             f"COPYPASTEBIN {expected} - INSTALACJA OFFLINE",
             INSTRUCTIONS.read_text(encoding="utf-8"),
         )
-        archive_name = f"CopyPasteBin-linux-{expected}.tar.gz"
-        self.assertIn(archive_name, README.read_text(encoding="utf-8"))
+        stable_archive_name = f"CopyPasteBin-linux-{stable_version}.tar.gz"
+        self.assertIn(stable_archive_name, README.read_text(encoding="utf-8"))
         self.assertIn(
-            archive_name,
+            stable_archive_name,
             OFFLINE_DOCUMENTATION.read_text(encoding="utf-8"),
         )
 

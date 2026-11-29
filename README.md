@@ -201,7 +201,9 @@ should then start automatically.
 
 To update the archive installation, run `./install.sh` from the new package.
 PPA installations receive updates through the normal APT workflow. To update
-manually installed DEBs, use APT with all three new matching files. Updates
+manually installed DEBs, use APT with all three new matching files. After every
+extension-package update, log out and back in; disabling and re-enabling the
+extension alone does not guarantee that GNOME Shell loads the new code. Updates
 and removal preserve the user's private configuration and persistent history
 metadata, including the technical HMAC, but not the session-only list of
 recently copied text. That list exists only in process memory and is cleared

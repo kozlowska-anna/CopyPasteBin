@@ -30,9 +30,11 @@ sudo apt install copypastebin
 ```
 
 APT instaluje trzy zgodne pakiety: `copypastebin`, `copypastebin-backend` oraz
-`gnome-shell-extension-copypastebin`. Po instalacji wyloguj się, zaloguj do
-GNOME Wayland i uruchom pozycję „CopyPasteBin”. Kolejne wersje są dostarczane
-przez zwykłą aktualizację APT.
+`gnome-shell-extension-copypastebin`. Po instalacji oraz po każdej aktualizacji
+pakietu rozszerzenia wyloguj się i zaloguj ponownie do GNOME Wayland, aby
+GNOME Shell załadował nowy kod. Samo wyłączenie i ponowne włączenie rozszerzenia
+nie gwarantuje przeładowania modułów. Następnie uruchom pozycję „CopyPasteBin”.
+Kolejne wersje są dostarczane przez zwykłą aktualizację APT.
 
 Usunięcie kodu aplikacji:
 
