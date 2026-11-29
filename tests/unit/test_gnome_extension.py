@@ -873,6 +873,11 @@ class GnomeExtensionTests(unittest.TestCase):
             extension.index("        super.destroy();")
         ]
         self.assertIn("this._clearEditorActivationTimeout();", destroy)
+        clear_process = extension[
+            extension.index("    _clearEditorProcess(process) {"):
+            extension.index("    _applyEditedClipboard(edited, cleared) {")
+        ]
+        self.assertIn("this._clearEditorActivationTimeout();", clear_process)
         self.assertIn(
             "The clipboard editor is already open and has been restored.",
             present + catalog,

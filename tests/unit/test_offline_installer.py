@@ -218,6 +218,7 @@ class OfflineInstallerTests(unittest.TestCase):
 
     def test_release_version_is_consistent(self):
         expected = "1.2.3"
+        stable_version = "1.2.2"
         self.assertIn(f'version = "{expected}"', PYPROJECT.read_text(encoding="utf-8"))
         self.assertIn(
             f'__version__ = "{expected}"',
@@ -235,7 +236,7 @@ class OfflineInstallerTests(unittest.TestCase):
             f"COPYPASTEBIN {expected} - INSTALACJA OFFLINE",
             INSTRUCTIONS.read_text(encoding="utf-8"),
         )
-        stable_archive_name = "CopyPasteBin-linux-1.2.2.tar.gz"
+        stable_archive_name = f"CopyPasteBin-linux-{stable_version}.tar.gz"
         self.assertIn(stable_archive_name, README.read_text(encoding="utf-8"))
         self.assertIn(
             stable_archive_name,

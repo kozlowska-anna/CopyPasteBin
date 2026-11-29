@@ -1905,8 +1905,10 @@ class CopyPasteBinIndicator extends PanelMenu.Button {
     }
 
     _clearEditorProcess(process) {
-        if (this._editorProcess === process)
+        if (this._editorProcess === process) {
             this._editorProcess = null;
+            this._clearEditorActivationTimeout();
+        }
     }
 
     _applyEditedClipboard(edited, cleared) {
