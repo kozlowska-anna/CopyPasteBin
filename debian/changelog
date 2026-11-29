@@ -1,13 +1,13 @@
-copypastebin (1.2.3-1) resolute; urgency=medium
+copypastebin (1.2.4-1~test1) resolute; urgency=medium
 
-  * Release the tested 1.2.3 maintenance update from 1.2.3-1~test1.
+  * Prepare the refreshed 1.2.4 maintenance candidate for test PPA validation.
   * Detect sentence-final email addresses without widening match boundaries.
   * Report globally disabled GNOME Shell user extensions without changing the
     setting.
   * Activate an already open clipboard editor, with a truthful fallback
     warning when window activation cannot be confirmed.
 
- -- Anna Kozłowska <copypastebin@op.pl>  Sun, 29 Nov 2026 00:00:00 +0100
+ -- Anna Kozłowska <copypastebin@op.pl>  Sun, 29 Nov 2026 01:00:00 +0100
 
 copypastebin (1.2.2-1) resolute; urgency=medium
 

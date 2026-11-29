@@ -4,7 +4,7 @@ Wszystkie istotne zmiany CopyPasteBin są zapisywane w tym pliku.
 
 **Polski** | [English](CHANGELOG.en.md)
 
-## [1.2.3] - 2026-11-29
+## [1.2.4] - 2026-11-29
 
 ### Bezpieczeństwo
 

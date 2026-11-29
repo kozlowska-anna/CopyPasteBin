@@ -4,7 +4,7 @@ All notable CopyPasteBin changes are recorded in this file.
 
 [Polski](CHANGELOG.md) | **English**
 
-## [1.2.3] - 2026-11-29
+## [1.2.4] - 2026-11-29
 
 ### Security
 
