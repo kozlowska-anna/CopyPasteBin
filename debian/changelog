@@ -1,3 +1,11 @@
+copypastebin (1.2.4-1) resolute; urgency=medium
+
+  * Release the tested 1.2.4 maintenance update from 1.2.4-1~test1.
+  * Preserve the tested application and extension payload without runtime
+    changes.
+
+ -- Anna Kozłowska <copypastebin@op.pl>  Sun, 29 Nov 2026 06:20:00 +0100
+
 copypastebin (1.2.4-1~test1) resolute; urgency=medium
 
   * Clear the editor activation timer when the editor process exits.
