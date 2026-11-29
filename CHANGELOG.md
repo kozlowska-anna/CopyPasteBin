@@ -6,6 +6,9 @@ Wszystkie istotne zmiany CopyPasteBin są zapisywane w tym pliku.
 
 ## [1.2.4] - 2026-11-29
 
+Wersja 1.2.3 była wyłącznie kandydatem opublikowanym w testowym PPA i nie
+została wydana jako wersja stabilna.
+
 ### Bezpieczeństwo
 
 - adres e-mail jest wykrywany także bezpośrednio przed końcową interpunkcją
