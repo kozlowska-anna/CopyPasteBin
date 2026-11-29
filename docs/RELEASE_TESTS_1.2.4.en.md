@@ -1,9 +1,9 @@
-# CopyPasteBin 1.2.4 candidate tests
+# CopyPasteBin 1.2.4 release tests
 
 [Polski](RELEASE_TESTS_1.2.4.md) | **English**
 
 This document records preparation and testing of the 1.2.4 corrective
-candidate. It does not broaden the product's declared compatibility range.
+release. It does not broaden the product's declared compatibility range.
 The earlier 1.2.3 candidate and its broader LIVE test remain documented in a
 [separate report](RELEASE_TESTS_1.2.3.en.md).
 
@@ -21,8 +21,11 @@ version 1.2.4.
 
 - commit uploaded to the test PPA:
   `d61e6b7575893a61a4e775565f5f394fa515a61c`;
+- stable PPA source commit from final `main`:
+  `be0c49c46066691d864ed98a0982509f2d17a194`;
 - application version: `1.2.4`;
 - tested Debian package version: `1.2.4-1~test1`;
+- stable Debian package version: `1.2.4-1`;
 - GNOME extension version: `8`;
 - branch: `codex/stability-ergonomics-m`.
 
@@ -80,15 +83,57 @@ confirmed:
 This test closes the non-blocking review comment about the final activation
 timer change, which was not present in package `1.2.3-1~test1`.
 
+## Stable PPA — PASS
+
+On 29 November 2026, the `1.2.4-1` source and all three binary packages
+reached `Published` status in the stable PPA for Ubuntu Resolute. The final
+source was built from `main` commit
+`be0c49c46066691d864ed98a0982509f2d17a194`. Two independent source builds
+and two independent builds of all three DEB packages were byte-for-byte
+identical within each pair.
+
+SHA-256 of the final signed source set:
+
+- `copypastebin_1.2.4.orig.tar.gz`:
+  `a6d833eeccf1e3e121652efb0c402ce846e75efbbb8ea0e790643fe1df2a1dff`;
+- `copypastebin_1.2.4-1.debian.tar.xz`:
+  `6a6dc79bedecef83825c25c61fb39412c041c0b10dca0d0d11fb97dbabed182b`;
+- `copypastebin_1.2.4-1.dsc`:
+  `b264290ecb330f6cd58f1ca30d0e85c5f3b17de92cfc0d84e2b0de49a9d83399`.
+
+SHA-256 of the local final verification packages:
+
+- `copypastebin-backend_1.2.4-1_all.deb`:
+  `4f2029bede46b7b440317396fe27807d8714ea69b1eed7e8a8ae0789a4d299cd`;
+- `gnome-shell-extension-copypastebin_1.2.4-1_all.deb`:
+  `273095833edd348d25fa5b5931fd8ba75bf4d10a7509a1124310acdf8ab14197`;
+- `copypastebin_1.2.4-1_all.deb`:
+  `a4fea51d9a81781a4abffaac9960df78e5a0a2e74b40281a5c4929aaf14bf515`.
+
+Comparison with the `1.2.4-1~test1` packages confirmed an identical runtime
+payload. Differences were limited to source documentation and the three
+packaged `changelog.Debian.gz` files.
+
+The user performed a controlled transition from `1.2.4-1~test1` to stable
+`1.2.4-1`. APT simulation selected exactly the three CPB packages for upgrade,
+with no new package installation or removal. After installation and a full
+logout and login, the following were confirmed:
+
+- exactly matched `1.2.4-1` versions of all three packages;
+- backend product version `1.2.4` and protocol version `2`;
+- system extension version `8`, enabled and in `ACTIVE` state;
+- stable menu, pause, and resume behavior;
+- repeated activation of the existing editor window to the foreground;
+- correct closing and reopening of the editor.
+
 ## Evidence boundaries
 
-- the source and all three `1.2.4-1~test1` binary packages reached `Published`
-  status in the test PPA;
+- the source and all three binary packages for both `1.2.4-1~test1` and stable
+  `1.2.4-1` reached `Published` status in their respective PPAs;
 - the 1.2.4 LIVE test focused on the final editor-lifecycle change rather than
   repeating the complete 1.2.3 feature test;
 - the full set of detection categories, image redaction, OCR, STT, and
   microphone access were not retested;
 - the agent did not read real clipboard contents, history, or private data;
 - GNOME interaction results are user-reported LIVE evidence;
-- the candidate has not yet been published in the stable PPA or as a GitHub
-  Release.
+- the stable release has not yet been tagged or published as a GitHub Release.

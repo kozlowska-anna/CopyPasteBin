@@ -1,8 +1,8 @@
-# Testy kandydata CopyPasteBin 1.2.4
+# Testy wydania CopyPasteBin 1.2.4
 
 **Polski** | [English](RELEASE_TESTS_1.2.4.en.md)
 
-Ten dokument zapisuje przygotowanie i testy kandydata naprawczego 1.2.4.
+Ten dokument zapisuje przygotowanie i testy wydania naprawczego 1.2.4.
 Nie rozszerza deklarowanej kompatybilności produktu. Wcześniejszy kandydat
 1.2.3 i jego szerszy test LIVE pozostają opisane w
 [osobnym raporcie](RELEASE_TESTS_1.2.3.md).
@@ -20,8 +20,11 @@ nową wersję 1.2.4.
 
 - commit kodu wysłanego do testowego PPA:
   `d61e6b7575893a61a4e775565f5f394fa515a61c`;
+- commit stabilnego źródła PPA z finalnego `main`:
+  `be0c49c46066691d864ed98a0982509f2d17a194`;
 - wersja aplikacji: `1.2.4`;
 - przetestowana wersja pakietów Debiana: `1.2.4-1~test1`;
+- stabilna wersja pakietów Debiana: `1.2.4-1`;
 - wersja rozszerzenia GNOME: `8`;
 - gałąź: `codex/stability-ergonomics-m`.
 
@@ -77,10 +80,53 @@ Po instalacji i pełnym ponownym zalogowaniu potwierdzono:
 Test zamyka nieblokującą uwagę review dotyczącą finalnej zmiany timera, której
 nie zawierał pakiet `1.2.3-1~test1`.
 
+## Stabilne PPA — PASS
+
+29 listopada 2026 źródło i wszystkie trzy pakiety binarne `1.2.4-1` uzyskały
+status `Published` w stabilnym PPA dla Ubuntu Resolute. Finalne źródło
+zbudowano z commita `main`
+`be0c49c46066691d864ed98a0982509f2d17a194`. Dwie niezależne budowy źródłowe
+oraz dwie niezależne budowy wszystkich trzech pakietów DEB były bajtowo
+identyczne w obrębie każdej pary.
+
+SHA-256 finalnego podpisanego zestawu źródłowego:
+
+- `copypastebin_1.2.4.orig.tar.gz`:
+  `a6d833eeccf1e3e121652efb0c402ce846e75efbbb8ea0e790643fe1df2a1dff`;
+- `copypastebin_1.2.4-1.debian.tar.xz`:
+  `6a6dc79bedecef83825c25c61fb39412c041c0b10dca0d0d11fb97dbabed182b`;
+- `copypastebin_1.2.4-1.dsc`:
+  `b264290ecb330f6cd58f1ca30d0e85c5f3b17de92cfc0d84e2b0de49a9d83399`.
+
+SHA-256 lokalnych finalnych pakietów kontrolnych:
+
+- `copypastebin-backend_1.2.4-1_all.deb`:
+  `4f2029bede46b7b440317396fe27807d8714ea69b1eed7e8a8ae0789a4d299cd`;
+- `gnome-shell-extension-copypastebin_1.2.4-1_all.deb`:
+  `273095833edd348d25fa5b5931fd8ba75bf4d10a7509a1124310acdf8ab14197`;
+- `copypastebin_1.2.4-1_all.deb`:
+  `a4fea51d9a81781a4abffaac9960df78e5a0a2e74b40281a5c4929aaf14bf515`.
+
+Porównanie z pakietami `1.2.4-1~test1` potwierdziło identyczny payload
+wykonywalny. Różnice ograniczały się do dokumentacji źródłowej i trzech
+pakietowych plików `changelog.Debian.gz`.
+
+Użytkowniczka wykonała kontrolowane przejście z `1.2.4-1~test1` na stabilne
+`1.2.4-1`. Symulacja APT wskazała aktualizację dokładnie trzech pakietów CPB,
+bez nowych instalacji i usuwania. Po instalacji i pełnym ponownym zalogowaniu
+potwierdzono:
+
+- dokładnie zgodne wersje `1.2.4-1` wszystkich trzech pakietów;
+- backend w wersji produktu `1.2.4` i protokół `2`;
+- systemowe rozszerzenie w wersji `8`, włączone i w stanie `ACTIVE`;
+- stabilne działanie menu oraz pauzy i wznowienia;
+- wielokrotne przywołanie istniejącego okna edytora na pierwszy plan;
+- prawidłowe zamknięcie i ponowne otwarcie edytora.
+
 ## Granice dowodów
 
-- źródło i wszystkie trzy pakiety binarne `1.2.4-1~test1` uzyskały status
-  `Published` w testowym PPA;
+- źródło i wszystkie trzy pakiety binarne zarówno `1.2.4-1~test1`, jak i
+  stabilnego `1.2.4-1` uzyskały status `Published` w odpowiednich PPA;
 - test LIVE 1.2.4 był skupiony na finalnej zmianie cyklu życia edytora, a nie
   na ponownym pełnym teście wszystkich funkcji 1.2.3;
 - nie wykonywano pełnego testu wszystkich kategorii detekcji, anonimizacji
@@ -88,5 +134,5 @@ nie zawierał pakiet `1.2.3-1~test1`.
 - agent nie odczytywał prawdziwej treści schowka, historii ani prywatnych
   danych;
 - wyniki interakcji z GNOME są dowodem LIVE zgłoszonym przez użytkowniczkę;
-- kandydat nie został jeszcze opublikowany w stabilnym PPA ani jako GitHub
-  Release.
+- stabilne wydanie nie zostało jeszcze oznaczone tagiem ani opublikowane jako
+  GitHub Release.
