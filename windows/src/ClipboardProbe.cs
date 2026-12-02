@@ -37,6 +37,9 @@ namespace CopyPasteBin.Stage0
         private long gatedUpdates;
         private long failedOpens;
         private long foreignSessionEvents;
+        private long renderRequests;
+        private long reentries;
+        private int handlerDepth;
 
         public ProbeWindow(
             MetadataLog log,
@@ -70,7 +73,9 @@ namespace CopyPasteBin.Stage0
                 "clipboard_updates=" + Fmt.Number(updates) +
                 " gated_updates=" + Fmt.Number(gatedUpdates) +
                 " failed_opens=" + Fmt.Number(failedOpens) +
-                " other_session_events_ignored=" + Fmt.Number(foreignSessionEvents));
+                " other_session_events_ignored=" + Fmt.Number(foreignSessionEvents) +
+                " render_requests=" + Fmt.Number(renderRequests) +
+                " reentries=" + Fmt.Number(reentries));
             Application.ExitThread();
         }
 
@@ -159,6 +164,27 @@ namespace CopyPasteBin.Stage0
 
         private void OnClipboardUpdate()
         {
+            // Diagnostic only: reports a handler that starts while another one
+            // is still running (for example while waiting for delayed
+            // rendering). The handling itself is unchanged.
+            handlerDepth++;
+            try
+            {
+                if (handlerDepth > 1)
+                {
+                    reentries++;
+                    log.Write("probe_reentry", "depth=" + Fmt.Number(handlerDepth));
+                }
+                HandleClipboardUpdate();
+            }
+            finally
+            {
+                handlerDepth--;
+            }
+        }
+
+        private void HandleClipboardUpdate()
+        {
             updates++;
             StringBuilder details = new StringBuilder();
             details.Append("seq_before=");
@@ -191,6 +217,7 @@ namespace CopyPasteBin.Stage0
             string historyValue = "-";
             string cloudValue = "-";
             string render = "-";
+            long renderWaitMs = -1;
             int attempts = 0;
             int openError = 0;
             bool opened = false;
@@ -228,7 +255,7 @@ namespace CopyPasteBin.Stage0
                             cloudValue = ReadPrivacyFlag(formatCloud);
                     }
                     if (renderSynthetic && synthetic == "present")
-                        render = RequestSyntheticFormat();
+                        render = RequestSyntheticFormat(out renderWaitMs);
                 }
                 finally
                 {
@@ -241,6 +268,9 @@ namespace CopyPasteBin.Stage0
             details.Append(" synthetic_render=").Append(render);
             details.Append(" seq_after=");
             details.Append(Fmt.Number(Native.GetClipboardSequenceNumber()));
+            // Appended last so that existing readers of the line keep working.
+            details.Append(" render_wait_ms=").Append(
+                renderWaitMs < 0 ? "-" : Fmt.Number(renderWaitMs));
             log.Write("clipboard_update", details.ToString());
         }
 
@@ -287,14 +317,22 @@ namespace CopyPasteBin.Stage0
         /// Opt-in (--render-synthetic). Asks only for the stage 0 synthetic
         /// format published by CpbSyntheticOwner, to measure how long delayed
         /// rendering blocks the caller. The returned memory is never locked,
-        /// measured or read.
+        /// measured or read. A render_wait_start line is written first, so a
+        /// wait in progress is visible on the console; waitMs is the measured
+        /// duration of the GetClipboardData call in whole milliseconds.
         /// </summary>
-        private string RequestSyntheticFormat()
+        private string RequestSyntheticFormat(out long waitMs)
         {
+            renderRequests++;
+            log.Write(
+                "render_wait_start",
+                "request=" + Fmt.Number(renderRequests) +
+                " seq=" + Fmt.Number(Native.GetClipboardSequenceNumber()));
             Stopwatch clock = Stopwatch.StartNew();
             IntPtr memory = Native.GetClipboardData(formatSynthetic);
             int error = memory == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
             clock.Stop();
+            waitMs = clock.ElapsedMilliseconds;
             return (memory == IntPtr.Zero ? "null" : "ok") +
                 ",error:" + Fmt.Number(error) +
                 ",time:" + Fmt.Bucket(clock.Elapsed);
@@ -425,7 +463,7 @@ namespace CopyPasteBin.Stage0
                 bool renderSynthetic = options.Has("--render-synthetic");
                 log.Write(
                     "probe_start",
-                    "probe_version=0.1" +
+                    "probe_version=0.2" +
                     " elevated=" + ElevatedState() +
                     " presence_only=" + Fmt.Flag(presenceOnly) +
                     " render_synthetic=" + Fmt.Flag(renderSynthetic) +

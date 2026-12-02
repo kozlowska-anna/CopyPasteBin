@@ -98,7 +98,11 @@ namespace CopyPasteBin.Stage0
             return value.ToString(CultureInfo.InvariantCulture);
         }
 
-        /// <summary>Durations are reported only as coarse ranges.</summary>
+        /// <summary>
+        /// Coarse duration ranges. The only durations reported in exact
+        /// milliseconds are those of a delayed-rendering request to the
+        /// synthetic owner (render_wait_ms, render_ms).
+        /// </summary>
         public static string Bucket(TimeSpan elapsed)
         {
             double milliseconds = elapsed.TotalMilliseconds;

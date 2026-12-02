@@ -242,5 +242,141 @@ class Stage0SourceTests(unittest.TestCase):
         self.assertNotIn("window.Publish(index);", owner)
 
 
+def method_body(source, start, end):
+    return source[source.index(start):source.index(end)]
+
+
+def protocol_section(heading, next_heading):
+    text = (WINDOWS / "TEST-PROTOCOL.md").read_text(encoding="utf-8")
+    return text[text.index(heading):text.index(next_heading)]
+
+
+def declared_options(source):
+    """Option names a tool accepts, taken from its Options.Parse call."""
+    call = source[source.index("Options.Parse("):]
+    call = call[:call.index("out error")]
+    return set(re.findall(r'"(--[a-z-]+)"', call))
+
+
+class Stage0DelayedRenderingTests(unittest.TestCase):
+    """Checks added with the S8 rework: exact wait times and numbered requests."""
+
+    def test_probe_logs_wait_start_and_measures_the_call_in_milliseconds(self):
+        probe = read("ClipboardProbe.cs")
+        body = method_body(probe, "private string RequestSyntheticFormat(",
+                           "private void OnSessionChange(")
+        order = [
+            '"render_wait_start"',
+            "Stopwatch.StartNew()",
+            "Native.GetClipboardData(formatSynthetic)",
+            "clock.Stop()",
+            "waitMs = clock.ElapsedMilliseconds;",
+        ]
+        positions = [body.index(token) for token in order]
+        self.assertEqual(positions, sorted(positions))
+        # The handle is still never locked or read.
+        for token in ("GlobalLock", "GlobalSize", "Marshal.Read"):
+            self.assertNotIn(token, body)
+
+    def test_probe_appends_render_wait_ms_after_the_old_fields(self):
+        probe = read("ClipboardProbe.cs")
+        body = method_body(probe, "private void HandleClipboardUpdate()",
+                           "private static string Presence(")
+        seq_after = body.index('details.Append(" seq_after=");')
+        wait = body.index('details.Append(" render_wait_ms=")')
+        written = body.index('log.Write("clipboard_update", details.ToString());',
+                             wait)
+        self.assertLess(seq_after, wait)
+        self.assertLess(wait, written)
+        self.assertIn('renderWaitMs < 0 ? "-" : Fmt.Number(renderWaitMs)', body)
+
+    def test_probe_summary_keeps_old_fields_first(self):
+        probe = read("ClipboardProbe.cs")
+        body = method_body(probe, "public void Stop()",
+                           "protected override void OnHandleCreated(")
+        fields = re.findall(r'"\s?(\w+)="', body)
+        self.assertEqual(fields, [
+            "clipboard_updates", "gated_updates", "failed_opens",
+            "other_session_events_ignored", "render_requests", "reentries",
+        ])
+
+    def test_probe_reentry_wrapper_only_counts_and_logs(self):
+        probe = strip_comments_and_strings(read("ClipboardProbe.cs"))
+        wrapper = method_body(probe, "private void OnClipboardUpdate()",
+                              "private void HandleClipboardUpdate()")
+        self.assertNotIn("Native.", wrapper)
+        self.assertEqual(wrapper.count("HandleClipboardUpdate();"), 1)
+        self.assertIn("handlerDepth--;", wrapper)
+        self.assertIn("finally", wrapper)
+
+    def test_owner_numbers_and_times_every_render_request(self):
+        owner = read("SyntheticOwner.cs")
+        body = method_body(owner, "private void OnRenderFormat(",
+                           "private bool Open(")
+        increment = body.index("renderRequests++;")
+        request_line = body.index('log.Write("render_request"')
+        sleep = body.index("Thread.Sleep(delay);")
+        result_line = body.index('log.Write("render_result"')
+        self.assertLess(increment, request_line)
+        self.assertLess(request_line, sleep)
+        self.assertLess(sleep, result_line)
+        self.assertEqual(body.count('log.Write("render_result"'), 1)
+        self.assertIn('" render_ms=" + Fmt.Number(clock.ElapsedMilliseconds)', body)
+
+    def test_owner_start_describes_the_delayed_rendering_plan(self):
+        owner = read("SyntheticOwner.cs")
+        for token in ('" delay_text_ms="', '" delay_synthetic_ms="',
+                      '" render_nothing="', '" stay_seconds="'):
+            self.assertIn(token, owner)
+
+    def test_owner_cleanup_and_summary_lines(self):
+        owner = read("SyntheticOwner.cs")
+        self.assertIn('"emptied_own_data=" + Fmt.Flag(emptied) +\n'
+                      '                    " open=" + (opened ? "ok" : "failed")', owner)
+        summary = owner.index('log.Write("owner_summary"')
+        self.assertLess(summary, owner.index('log.Write("owner_stop", "");'))
+
+    def test_s8_uses_only_options_the_tools_accept(self):
+        section = protocol_section("### S8.", "### S9.")
+        owner_options = declared_options(read("SyntheticOwner.cs"))
+        probe_options = declared_options(read("ClipboardProbe.cs"))
+        owner_lines = re.findall(r"\.\\CpbSyntheticOwner\.exe[^\n]*", section)
+        probe_lines = re.findall(r"\.\\CpbClipboardProbe\.exe[^\n]*", section)
+        self.assertTrue(owner_lines)
+        self.assertTrue(probe_lines)
+        for line in owner_lines:
+            self.assertTrue(set(re.findall(r"--[a-z-]+", line)) <= owner_options, line)
+            self.assertIn("--stay-seconds", line)
+            self.assertIn("--log", line)
+            self.assertIn('"EXIT=$LASTEXITCODE"', line)
+        for line in probe_lines:
+            self.assertTrue(set(re.findall(r"--[a-z-]+", line)) <= probe_options, line)
+        table = section[section.index("| Nr | `$proba` |"):]
+        table = table[:table.index("\n\n")]
+        rows = [row for row in table.splitlines() if re.match(r"\| [1-7] \| `", row)]
+        self.assertEqual(len(rows), 7)
+        for row in rows:
+            options = set(re.findall(r"--[a-z-]+", row.split("|")[4]))
+            self.assertTrue(options, row)
+            self.assertTrue(options <= owner_options, row)
+            self.assertIn("--stay-seconds", options, row)
+        self.assertNotIn("--unique-canary", section.replace(
+            "bez `--unique-canary`", ""))
+
+    def test_s8_names_only_fields_the_tools_write(self):
+        section = protocol_section("### S8.", "### S9.")
+        sources = read("ClipboardProbe.cs") + read("SyntheticOwner.cs")
+        for token in ("render_wait_start", "render_wait_ms", "probe_reentry",
+                      "reentries", "render_requests", "owner_summary", "render_ms",
+                      "render_request", "render_result", "clipboard_emptied",
+                      "render_all_request", "emptied_own_data", "delay_synthetic_ms",
+                      "delay_text_ms", "render_nothing", "stay_seconds",
+                      "owner_waiting", "synthetic_render", "listener_removed"):
+            self.assertIn(token, section, token)
+            self.assertIn(token, sources, token)
+        self.assertIn("probe_version=0.2", section)
+        self.assertIn('"probe_version=0.2"', read("ClipboardProbe.cs"))
+
+
 if __name__ == "__main__":
     unittest.main()

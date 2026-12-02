@@ -30,6 +30,12 @@ namespace CopyPasteBin.Stage0
         private uint formatCloud;
         private uint formatSynthetic;
         private bool stopped;
+        private long renderRequests;
+
+        public long RenderRequests
+        {
+            get { return renderRequests; }
+        }
 
         public OwnerWindow(MetadataLog log, OwnerPlan plan)
         {
@@ -71,12 +77,18 @@ namespace CopyPasteBin.Stage0
                 int openError;
                 int openAttempts;
                 TimeSpan openTime;
-                if (Open(out openError, out openAttempts, out openTime))
+                bool opened = Open(out openError, out openAttempts, out openTime);
+                if (opened)
                 {
                     emptied = Native.EmptyClipboard();
                     Native.CloseClipboard();
                 }
-                log.Write("cleanup", "emptied_own_data=" + Fmt.Flag(emptied));
+                // The original field stays first; diagnostics are appended.
+                log.Write("cleanup",
+                    "emptied_own_data=" + Fmt.Flag(emptied) +
+                    " open=" + (opened ? "ok" : "failed") +
+                    " open_error=" + Fmt.Number(openError) +
+                    " open_attempts=" + Fmt.Number(openAttempts));
             }
             base.OnHandleDestroyed(e);
         }
@@ -210,20 +222,34 @@ namespace CopyPasteBin.Stage0
             bool isText = format == Native.CF_UNICODETEXT;
             bool isSynthetic = format == formatSynthetic;
             string name = isText ? "text" : (isSynthetic ? "synthetic" : "other");
-            log.Write("render_request", "format=" + name);
+            // The counter only numbers the requests this window received. It
+            // says nothing about which program sent them.
+            renderRequests++;
+            string request = " request=" + Fmt.Number(renderRequests);
+            log.Write("render_request", "format=" + name + request);
             if (!isText && !isSynthetic)
                 return;
+            Stopwatch clock = Stopwatch.StartNew();
             int delay = isText ? plan.DelayTextMs : plan.DelaySyntheticMs;
+            // The sleep runs on the window thread on purpose: it simulates an
+            // owner that does not answer. Ctrl+C is handled only afterwards.
             if (delay > 0)
                 Thread.Sleep(delay);
+            string result;
             if (plan.RenderNothing)
             {
-                log.Write("render_result", "format=" + name + " data=withheld");
-                return;
+                result = "withheld";
             }
-            // Inside WM_RENDERFORMAT the clipboard is already open for us.
-            string result = Put(format, isText ? TextBytes(1) : BitConverter.GetBytes(1));
-            log.Write("render_result", "format=" + name + " data=" + result);
+            else
+            {
+                // Inside WM_RENDERFORMAT the clipboard is normally already open
+                // for us; if the requester has given up, this may fail.
+                result = Put(format, isText ? TextBytes(1) : BitConverter.GetBytes(1));
+            }
+            clock.Stop();
+            log.Write("render_result",
+                "format=" + name + " data=" + result + request +
+                " render_ms=" + Fmt.Number(clock.ElapsedMilliseconds));
         }
 
         /// <summary>
@@ -445,12 +471,17 @@ namespace CopyPasteBin.Stage0
             }
 
             int failedPublishes = 0;
+            long renderRequests = 0;
             using (log)
             {
                 log.Write(
                     "owner_start",
                     "count=" + Fmt.Number(plan.Count) +
-                    " delayed=" + Fmt.Flag(plan.Delayed));
+                    " delayed=" + Fmt.Flag(plan.Delayed) +
+                    " delay_text_ms=" + OptionalNumber(plan.DelayTextMs, 0) +
+                    " delay_synthetic_ms=" + OptionalNumber(plan.DelaySyntheticMs, 0) +
+                    " render_nothing=" + Fmt.Flag(plan.RenderNothing) +
+                    " stay_seconds=" + OptionalNumber(plan.StaySeconds, 1));
                 if (plan.UniqueCanary)
                     log.Write("canary_id", "value=" + plan.CanaryId);
                 using (OwnerWindow window = new OwnerWindow(log, plan))
@@ -492,11 +523,19 @@ namespace CopyPasteBin.Stage0
                         if (timer != null)
                             timer.Dispose();
                     }
+                    renderRequests = window.RenderRequests;
                 }
+                log.Write("owner_summary", "render_requests=" + Fmt.Number(renderRequests));
                 log.Write("owner_stop", "");
             }
             // Exit code 3: at least one transaction could not open the clipboard.
             return failedPublishes > 0 ? ExitPublishFailed : 0;
+        }
+
+        // "-" marks an option that was not given (its default is below minimum).
+        private static string OptionalNumber(int value, int minimum)
+        {
+            return value >= minimum ? Fmt.Number(value) : "-";
         }
 
         private static bool ValidFlagMode(string mode)
