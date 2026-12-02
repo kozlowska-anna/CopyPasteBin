@@ -34,6 +34,13 @@ Sonda zapisuje wyłącznie:
 - typ zdarzenia: zmiana schowka, zdarzenie sesji, zasilania, zakończenia sesji;
 - numer sekwencji schowka przed obsługą zdarzenia i po niej;
 - wynik `OpenClipboard`: powodzenie, kod błędu, liczbę prób i przedział czasu;
+- tylko z `--render-synthetic`: wiersz `render_wait_start` w chwili żądania
+  formatu syntetycznego oraz zmierzony czas oczekiwania w milisekundach
+  (`render_wait_ms`) — to czas odpowiedzi `CpbSyntheticOwner`, nie cecha
+  treści schowka;
+- w podsumowaniu: liczbę własnych żądań renderowania i liczbę przypadków, w
+  których obsługa zdarzenia zaczęła się przed końcem poprzedniej
+  (`reentries`, wyłącznie diagnostyka);
 - czy dostępny jest tekst (`text=true/false`), bez pobierania go;
 - obecność trzech znanych formatów prywatności i jednego formatu syntetycznego;
 - dla `CanIncludeInClipboardHistory` i `CanUploadToCloudClipboard`: `0`, `1`
@@ -74,7 +81,12 @@ czyta, więc go nie zna. Wiersz `publish` raportuje `text_published`
 odzwierciedlające rzeczywisty wynik `SetClipboardData`: `false` przy
 `--empty-only`, `--no-text`, niepowodzeniu publikacji oraz dla samej zapowiedzi
 opóźnionego renderowania (faktyczne udostępnienie danych widać osobno jako
-`render_result`).
+`render_result`). Przy opóźnionym renderowaniu `owner_start` podaje ustawione
+opóźnienia, każde otrzymane żądanie ma numer (`render_request ... request=N`),
+`render_result` podaje czas odpowiedzi w milisekundach (`render_ms`), a
+`owner_summary` — liczbę otrzymanych żądań. Numer żądania nie mówi, który
+program je wysłał. Dziennik właściciela bez `--unique-canary` nie zawiera
+tekstu testowego.
 
 `CpbClipboardBlocker` otwiera schowek, trzyma go przez zadany czas i zamyka.
 Nie czyta i nie zmienia zawartości.
@@ -125,7 +137,7 @@ opisuje [TEST-PROTOCOL.md](TEST-PROTOCOL.md).
 Przykładowy wiersz:
 
 ```text
-t=12.345 n=7 type=clipboard_update seq_before=101 gate=open text=true exclude_monitor=absent history_fmt=present cloud_fmt=absent synthetic_fmt=present open=ok open_error=0 open_attempts=1 open_time=lt1ms history_val=0 cloud_val=- synthetic_render=- seq_after=101
+t=12.345 n=7 type=clipboard_update seq_before=101 gate=open text=true exclude_monitor=absent history_fmt=present cloud_fmt=absent synthetic_fmt=present open=ok open_error=0 open_attempts=1 open_time=lt1ms history_val=0 cloud_val=- synthetic_render=- seq_after=101 render_wait_ms=-
 ```
 
 ## Kontrole dostępne bez Windows

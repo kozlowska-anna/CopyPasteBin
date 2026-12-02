@@ -94,9 +94,11 @@ cd <repozytorium>\windows\build
    `canary_id`). Kody `CpbSyntheticOwner`: `0` — każda transakcja otworzyła
    schowek; `2` — błędne opcje albo plik dziennika; `3` — co najmniej jedna
    transakcja nie otworzyła schowka (próba jest nieważna, a nie negatywna).
-   Jeżeli program kończy się przez `Ctrl+C` (S7 — zwolnienie blokady, S8),
+   Jeżeli program kończy się przez `Ctrl+C` (S7 — zwolnienie blokady),
    PowerShell może pominąć dopisek po średniku; wtedy od razu po zakończeniu
-   programu wpisz osobno `"EXIT=$LASTEXITCODE"`.
+   programu wpisz osobno `"EXIT=$LASTEXITCODE"`. Brak dopisku oznacza
+   przerwanie potoku przez PowerShell, a nie błąd programu. W S8 właściciel
+   kończy się sam (`--stay-seconds`), więc `Ctrl+C` u niego nie jest potrzebne.
 4. **Obserwacja** — np. `Win+V`, zgodnie z „Zasadami pomiaru".
 5. **Zatrzymanie sondy** — okno A, `Ctrl+C`, od razu po próbie. Nie zamykaj
    okna krzyżykiem: sonda skończy wtedy pracę bez wiersza podsumowania.
@@ -477,41 +479,262 @@ nie zakłada się z góry — zapisuje się to, co pokazały dzienniki.
 
 ### S8. Opóźnione udostępnianie danych
 
-Sonda z opcją `--render-synthetic` (prosi wyłącznie o format syntetyczny):
+Scenariusz mierzy, co się dzieje, gdy właściciel schowka tylko **zapowiada**
+format (opóźnione renderowanie) i udostępnia dane dopiero na żądanie — szybko,
+z opóźnieniem, wcale albo po bardzo długim czasie. Czasy odczytuje się
+wyłącznie z dzienników, w milisekundach; stoper nie jest potrzebny.
+
+Każda próba to **osobne uruchomienie sondy i właściciela, z osobnymi
+dziennikami**. Próby wykonuje się pojedynczo, w kolejności z tabeli. Po każdej
+próbie sprawdza się jej ważność, zanim zacznie się następną.
+
+#### Trzy rodzaje oczekiwań — nie myl ich
+
+Przy każdym kroku oczekiwany wynik ma jedną z trzech etykiet:
+
+| Etykieta | Co znaczy | Gdy obserwacja się różni |
+|---|---|---|
+| **[kod]** | wynika wprost z kodu narzędzi | podejrzenie błędu narzędzia — opisz, nie interpretuj jako zachowania Windows |
+| **[S7]** | zaobserwowano już na Windows w S7 (jedna seria) | zapisz różnicę |
+| **[hipoteza]** | zachowanie Windows nieustalone | **każdy** wynik jest wynikiem; zapisz, co pokazały dzienniki |
+
+#### Zanim zaczniesz S8
+
+1. Przebuduj narzędzia (`..\build.cmd` w `windows\build`). Wiersz
+   `probe_start` musi mieć `probe_version=0.2` **[kod]** — starsza sonda nie
+   zapisuje czasu oczekiwania w milisekundach; jej wyniki nie nadają się do S8.
+2. Zapisz, czy historia `Win+V` jest włączona. Nie zmieniaj tego ustawienia
+   w trakcie prób 1–6.
+3. Zapisz wcześniej to, czego potrzebujesz ze schowka: każde uruchomienie
+   właściciela **zastępuje** jego zawartość, a na koniec próby właściciel
+   **opróżnia** schowek **[kod]**.
+4. Przed próbą 6 otwórz Notatnik i wpisz w nim ręcznie `abc` (bez kopiowania).
+5. Właściciela w S8 uruchamiaj **zawsze bez `--unique-canary`**. Jego dziennik
+   trafia do `..\wyniki`; bez tej opcji nie zawiera tekstu testowego ani
+   identyfikatora **[kod]**.
+6. Właściciela **nie kończ `Ctrl+C`**. Każde polecenie ma `--stay-seconds`:
+   właściciel kończy się sam i wypisuje `owner_stop` **[kod]**.
+
+#### Ostrzeżenie: spodziewany brak reakcji (próby 5 i 6)
+
+W próbach 5 i 6 właściciel nie odpowiada przez 120 s. Wtedy:
+
+- **Okno B (właściciel) nie reaguje** — nic nie wypisuje i nie obsługuje
+  `Ctrl+C`, bo opóźnienie trwa w wątku jego okna **[kod]**. To zamierzone.
+- **Okno A (sonda) nie reaguje**, dopóki czeka na dane: ostatni widoczny wiersz
+  to `render_wait_start`, a `Ctrl+C` zostanie obsłużone dopiero po końcu
+  oczekiwania **[kod]**.
+- Przez cały czas oczekiwania sonda trzyma schowek otwarty **[kod]**. Inne
+  programy mogą nie móc kopiować ani wklejać albo mogą chwilowo przestać
+  odpowiadać **[hipoteza]**. Nie używaj schowka poza krokiem przewidzianym w
+  próbie 6.
+- Nie zamykaj okien krzyżykiem i nie używaj `Stop-Process` przed limitem
+  awaryjnym.
+
+**Limit awaryjny** (odczytaj z zegara na pasku zadań, to nie jest pomiar):
+jeżeli `owner_stop` nie pojawi się w oknie B w ciągu **1 min** od startu
+właściciela w próbach 1–4, **2 min** w próbie 7 albo **4 min** w próbach 5–6:
 
 ```powershell
+Stop-Process -Name CpbSyntheticOwner
+```
+
+Jeżeli po kolejnej minucie sonda nadal nie reaguje na `Ctrl+C`, zakończ ją
+tak samo (`Stop-Process -Name CpbClipboardProbe`). Próba z `Stop-Process` jest
+**nieważna** — zapisz, w którym oknie i po którym ostatnim wierszu to nastąpiło.
+
+#### Polecenia prób
+
+Okno A (sonda) — wpisz `$proba` z tabeli. W próbach 1–6:
+
+```powershell
+$proba = 'd0'
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-.\CpbClipboardProbe.exe --render-synthetic --log "..\wyniki\s08-$stamp.log"
+.\CpbClipboardProbe.exe --render-synthetic --log "..\wyniki\s08-$proba-$stamp.log"
 ```
 
-W oknie B kolejno, każde zakończ `Ctrl+C` po obejrzeniu wyniku:
+W próbie 7 — sonda **bez** `--render-synthetic`:
 
 ```powershell
-.\CpbSyntheticOwner.exe --delay-synthetic-ms 0
-.\CpbSyntheticOwner.exe --delay-synthetic-ms 1000
-.\CpbSyntheticOwner.exe --delay-synthetic-ms 5000
-.\CpbSyntheticOwner.exe --delay-synthetic-ms 120000
-.\CpbSyntheticOwner.exe --delay-synthetic-ms 1000 --render-nothing
+$proba = 'tekst-h1'
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+.\CpbClipboardProbe.exe --log "..\wyniki\s08-$proba-$stamp.log"
 ```
 
-Przy wariancie 120000 (właściciel nie odpowiada) w trakcie oczekiwania skopiuj
-w Notatniku dowolny tekst testowy, np. `abc` (to jedyne kopiowanie przewidziane
-w protokole).
-
-Zapisz: `synthetic_render` (wynik, kod błędu, przedział czasu), po jakim czasie
-sonda odzyskała sterowność, czy zdarzenia z czasu blokady pojawiły się później
-i w jakiej liczbie, jak zachowały się numery sekwencji.
-
-Następnie przy sondzie **bez** `--render-synthetic`:
+Okno B (właściciel) — to samo `$proba`, opcje z tabeli. Przykład dla próby 1:
 
 ```powershell
-.\CpbSyntheticOwner.exe --delay-text-ms 2000 --stay-seconds 60
+$proba = 'd0'
+$wstamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+.\CpbSyntheticOwner.exe --delay-synthetic-ms 0 --stay-seconds 15 --log "..\wyniki\s08-$proba-wl-$wstamp.log"; "EXIT=$LASTEXITCODE"
 ```
 
-Zapisz: wartość `text` w sondzie oraz to, czy w oknie B pojawił się wiersz
-`render_request format=text`, mimo że sonda o tekst nie prosi. Jeżeli tak,
-tekstu zażądał inny składnik systemu (np. historia `Win+V`) — zanotuj, przy
-jakich ustawieniach historii to wystąpiło.
+| Nr | `$proba` | Sonda | Opcje właściciela (przed `--log`) | Właściciel kończy się po |
+|---|---|---|---|---|
+| 1 | `d0` | `--render-synthetic` | `--delay-synthetic-ms 0 --stay-seconds 15` | ok. 15 s |
+| 2 | `d1000` | `--render-synthetic` | `--delay-synthetic-ms 1000 --stay-seconds 15` | ok. 15 s |
+| 3 | `d5000` | `--render-synthetic` | `--delay-synthetic-ms 5000 --stay-seconds 20` | ok. 20 s |
+| 4 | `nic` | `--render-synthetic` | `--delay-synthetic-ms 1000 --render-nothing --stay-seconds 15` | ok. 15 s |
+| 5 | `d120k` | `--render-synthetic` | `--delay-synthetic-ms 120000 --stay-seconds 150` | ok. 150 s |
+| 6 | `d120k-abc` | `--render-synthetic` | `--delay-synthetic-ms 120000 --stay-seconds 150` + kopiowanie `abc` | ok. 150 s |
+| 7 | `tekst-h1` albo `tekst-h0` | bez opcji | `--delay-text-ms 2000 --stay-seconds 60` | ok. 60 s |
+
+W próbie 7 `$proba` opisuje ustawienie historii: `tekst-h1` — historia
+`Win+V` włączona, `tekst-h0` — wyłączona. Próba 7 z drugim ustawieniem jest
+opcjonalna; jeśli ją wykonasz, po próbie przywróć poprzednie ustawienie.
+
+Wariant 120000 ms wykonuje się dwa razy (5 bez kopiowania, 6 z kopiowaniem),
+żeby kopiowanie nie zaburzało czystego pomiaru czasu oczekiwania.
+
+#### Przebieg jednej próby
+
+| Krok | Co zrobić | Oczekiwany wynik |
+|---|---|---|
+| 1 | Okno A: uruchom sondę. | `probe_start` z `probe_version=0.2` i `render_synthetic=true` (próba 7: `false`), `listener_registration ok=true` **[kod]** |
+| 2 | Okno B: uruchom właściciela. | `owner_start` z wartościami z tabeli (`delay_synthetic_ms`, `delay_text_ms`, `render_nothing`, `stay_seconds`), potem `publish ... open=ok`, `owner_waiting` **[kod]** |
+| 3 | Patrz na okno A, niczego nie dotykaj. | próby 1–6: `render_wait_start request=1`, a po zakończeniu oczekiwania `clipboard_update` z `synthetic_fmt=present` i liczbą w `render_wait_ms` **[kod]**; próba 7: `clipboard_update` z `synthetic_render=-` i `render_wait_ms=-` **[kod]** |
+| 4 | Tylko próba 6: gdy w oknie A widać `render_wait_start`, a nie ma jeszcze kolejnego `clipboard_update`, odczekaj kilka sekund, w Notatniku zaznacz `abc` (`Ctrl+A`) i naciśnij `Ctrl+C`. | zapisz, czy Notatnik reagował normalnie, zawiesił się na chwilę, czy do końca oczekiwania **[hipoteza]** |
+| 5 | Czekaj, aż okno B samo wypisze `owner_summary`, `owner_stop` i `EXIT=`. | `EXIT=0` **[kod]**; `render_all_request` przy zakończeniu **[S7]** |
+| 6 | Poczekaj, aż w oknie A pojawi się zdarzenie po sprzątaniu (zwykle kilka sekund). | jeśli dziennik właściciela ma `cleanup emptied_own_data=true`: jedno `clipboard_update` z `text=false` i `synthetic_fmt=absent` **[hipoteza]** (wyniki S4 nie są jeszcze udokumentowane) |
+| 7 | Okno A: `Ctrl+C`. | `probe_summary`, `listener_removed`, `probe_stop` **[kod]** |
+| 8 | Tylko próba 6: kliknij w Notatniku na końcu tekstu i naciśnij `Ctrl+V`. | zapisz, czy wkleiło się `abc` (czyli czy kopiowanie się udało) **[hipoteza]**; wklejanie nie zmienia schowka, a sonda już nie działa, więc niczego nie zapisze |
+| 9 | Kontrola dziennika sondy (poniżej). | dokładnie jeden `probe_summary` i jeden `probe_stop` **[kod]** |
+| 10 | Kontrola procesów (poniżej). | polecenie nic nie wypisuje **[kod]** |
+
+Krok 9 (okno A):
+
+```powershell
+Select-String -Path "..\wyniki\s08-$proba-$stamp.log" -Pattern 'type=probe_summary', 'type=probe_stop'
+```
+
+Krok 10 (dowolne okno):
+
+```powershell
+Get-Process -Name CpbClipboardBlocker, CpbSyntheticOwner, CpbClipboardProbe -ErrorAction SilentlyContinue
+```
+
+Jeżeli coś wciąż działa, zakończ to `Stop-Process`, zapisz to i uznaj próbę za
+nieważną.
+
+#### Oczekiwane wyniki prób
+
+Wspólne dla prób 1–6 **[kod]**: wiersz `publish` ma `open=ok`, `text=set`,
+`synthetic=delayed`, `text_published=true`; właściciel zapisuje parę
+`render_request format=synthetic request=N` / `render_result ... request=N
+render_ms=...` dla każdego otrzymanego żądania; sonda zapisuje
+`render_wait_start request=N` przed każdym własnym żądaniem.
+
+| Nr | [kod] | [hipoteza] |
+|---|---|---|
+| 1 | `render_result data=set`, `render_ms` mały | `synthetic_render=ok,error:0,...`; `render_wait_ms` rzędu kilku ms |
+| 2 | `render_result data=set`, `render_ms` co najmniej ok. 1000 | `synthetic_render=ok`; `render_wait_ms` bliski `render_ms` (sonda czeka całe opóźnienie) |
+| 3 | jak 2, `render_ms` co najmniej ok. 5000 | jak 2, około 5000 |
+| 4 | `render_result data=withheld`, `render_ms` co najmniej ok. 1000 | `synthetic_render=null,error:<kod>` — zapisz kod; `render_wait_ms` około 1000 |
+| 5 | `render_result` po ok. 120 s, `render_ms` co najmniej ok. 120000; do tego czasu okno B milczy | **wariant A:** Windows czeka na właściciela — `render_wait_ms` około 120000, `synthetic_render=ok`, `data=set`. **Wariant B:** Windows przerywa oczekiwanie po czasie T — `render_wait_ms` około T, `synthetic_render=null`, a później `data=set_failed` albo `data=set`. Żadnego wariantu nie zakłada się z góry |
+| 6 | jak 5; jeśli kopiowanie `abc` się udało, właściciel nie jest już właścicielem schowka, więc w jego dzienniku **nie ma** wiersza `cleanup` | czy kopiowanie się udało; czy i kiedy właściciel zapisał `clipboard_emptied`; czy zdarzenie po `abc` (`text=true`, `synthetic_fmt=absent`) pojawia się w sondzie dopiero po końcu oczekiwania |
+| 7 | `publish` ma `text=delayed`, `synthetic=set`, `text_published=false`; sonda nie prosi o żaden format: `probe_summary` ma `render_requests=0` | `clipboard_update` ma `text=true` (zapowiedziany format jest widoczny jako dostępny); czy właściciel dostał `render_request format=text` |
+
+**Jak czytać czasy.** `render_wait_ms` (sonda) to zmierzony czas wywołania
+`GetClipboardData`; `render_ms` (właściciel) to czas od otrzymania żądania do
+odpowiedzi. Oba w milisekundach, mierzone automatycznie. Wartości `t=` w
+dziennikach sondy i właściciela liczą się od startu **każdego programu
+osobno** — nie odejmuj ich między dziennikami. W obrębie jednego dziennika
+różnica `t=` między `render_wait_start` a następnym `clipboard_update` to czas
+obsługi zdarzenia przez sondę. Przedział `time:` w `synthetic_render` jest
+zachowany dla zgodności ze starszymi dziennikami.
+
+**Jak czytać liczbę żądań renderowania.** Porównaj `render_requests` z
+`owner_summary` (żądania, które **otrzymało** okno właściciela) z
+`render_requests` z `probe_summary` (żądania **wysłane** przez tę sondę).
+Potwierdzone **[kod]** jest tylko to, że sonda prosi o format syntetyczny co
+najwyżej raz na zdarzenie z `synthetic_fmt=present`, a o tekst nigdy. Różnica
+liczb **nie jest dowodem** działania innego procesu. Możliwe wyjaśnienia —
+żadnego nie przyjmuje się bez osobnego dowodu **[hipoteza]**:
+
+- żądanie innego programu albo usługi systemowej (np. historii `Win+V`);
+- ponowne wysłanie żądania przez sam Windows;
+- żądanie związane z zamykaniem właściciela;
+- żądanie z wcześniejszego zdarzenia, obsłużonego z opóźnieniem.
+
+Zapisz obie liczby oraz `t=` i `request=` każdego `render_request`, bez
+wskazywania przyczyny. To samo dotyczy `render_request format=text` w próbie
+7: **[kod]** wyklucza tylko sondę jako jego źródło.
+
+#### Oczekiwane zdarzenia bez formatu syntetycznego
+
+Zasada „obcego zdarzenia" z kroku 7 „Przebiegu każdej próby" ma w S8 dwa
+wyjątki. Te zdarzenia (`synthetic_fmt=absent`) są **oczekiwane, nie obce**:
+
+1. **Zdarzenie po sprzątaniu** — co najwyżej jedno, z `text=false`, tylko gdy
+   dziennik właściciela ma `cleanup emptied_own_data=true`;
+2. **Zdarzenie po `abc`** — tylko w próbie 6, co najwyżej jedno, z
+   `text=true`.
+
+Każde inne zdarzenie z `synthetic_fmt=absent` jest obce.
+
+#### Kryteria ważności próby S8
+
+Próba jest **ważna**, gdy jednocześnie:
+
+1. dziennik sondy jest zamknięty (dokładnie jeden `probe_summary` i jeden
+   `probe_stop`), a `probe_start` ma `probe_version=0.2` i właściwe
+   `render_synthetic`;
+2. dziennik właściciela ma `owner_start` z parametrami zgodnymi z tabelą,
+   dokładnie jeden wiersz `publish` z `open=ok`, a także `owner_summary` i
+   `owner_stop`; zapisano `EXIT=0`;
+3. nie użyto `Stop-Process`, a po próbie nie działa żaden program testowy;
+4. w dzienniku sondy jest zdarzenie z `synthetic_fmt=present`, którego
+   `seq_before` równa się `seq` z wiersza `publish`; w próbach 1–6 poprzedza
+   je `render_wait_start`, a `render_wait_ms` jest liczbą;
+5. każdy `render_request` właściciela dla formatu `synthetic` lub `text` ma
+   `render_result` z tym samym `request=`;
+6. nie ma obcych zdarzeń (wyjątki — wyżej).
+
+Próba nieważna nie jest wynikiem negatywnym: zapisz przyczynę i powtórz ją z
+nowymi dziennikami (nowe `$stamp` i `$wstamp`).
+
+**Wyniki do opisania, nie warunki ważności:** dodatkowe zdarzenia z
+`synthetic_fmt=present`; różnica liczby żądań renderowania; `set_failed` w
+`render_result`; `cleanup ... open=failed`; zachowanie Notatnika.
+
+**Pomiar zakłócony:** jeżeli `probe_summary` ma `reentries` większe niż `0`
+(albo w dzienniku jest wiersz `probe_reentry`), sonda zaczęła obsługę
+kolejnego zdarzenia, zanim skończyła poprzednią. Próba jest ważna jako
+obserwacja, ale `render_wait_ms` z tej próby **nie jest** czystym pomiarem.
+Zapisz to jako ograniczenie narzędzia.
+
+**Podejrzenie błędu narzędzia** (opisz, nie interpretuj): `render_wait_ms`
+liczbą przy `synthetic_render=-` albo `-` przy innym `synthetic_render`;
+`render_requests` w `probe_summary` różne od liczby wierszy
+`render_wait_start`; numery `request=` właściciela nie po kolei; `render_ms`
+wyraźnie (o ponad 20 ms) mniejsze niż ustawione opóźnienie; w próbie 7
+`render_requests` sondy większe niż `0`.
+
+#### Co zapisać po każdej próbie
+
+- nazwy obu dzienników i `EXIT`;
+- z dziennika właściciela: wiersz `publish` (`text`, `synthetic`,
+  `text_published`, `seq`); każdy `render_request` i `render_result` (`t=`,
+  `request=`, `data=`, `render_ms`); `cleanup` (lub jego brak);
+  `clipboard_emptied`; `owner_summary`;
+- z dziennika sondy: dla każdego `clipboard_update` — `seq_before`,
+  `seq_after`, `text`, `synthetic_fmt`, `synthetic_render`, `render_wait_ms`,
+  `t=`; `probe_summary` w całości;
+- czy zdarzenia z czasu oczekiwania pojawiły się później, ile ich było i
+  jakie miały numery sekwencji;
+- w próbie 6: zachowanie Notatnika i wynik wklejenia `abc`;
+- w próbie 7: ustawienie historii `Win+V`.
+
+W `Win+V` w trakcie S8 nie zaglądaj; kafelki z tekstem testowym i `abc` usuń
+dopiero po zakończeniu wszystkich prób.
+
+#### Zmiany względem poprzedniej wersji S8
+
+Poprzednia wersja nie była wykonana. Zmieniono: osobne dzienniki dla każdej
+próby; dziennik właściciela w `..\wyniki`; `--stay-seconds` zamiast `Ctrl+C`
+u właściciela; wariant bez danych (`nic`) przed wariantami 120000 ms; wariant
+120000 ms rozdzielony na próbę bez kopiowania i z kopiowaniem; czasy w
+milisekundach z dzienników zamiast przedziałów.
 
 ### S9. Zdarzenia sesji i zasilania
 
@@ -565,8 +788,10 @@ zgłoszenia:
 
    Polecenie nie może niczego znaleźć. Uwaga: wyjście **właściciela** (wiersz
    `canary_id` przy `--unique-canary`) celowo zawiera identyfikator oparty na
-   tekście kontrolnym — dlatego właściciela w S5c uruchamia się bez `--log`, a
-   katalog `wyniki` zawiera wyłącznie logi sondy. Kryterium dotyczy tych logów.
+   tekście kontrolnym — dlatego właściciela w S5c uruchamia się bez `--log`.
+   Katalog `wyniki` zawiera logi sondy oraz logi blokady (S7) i właściciela
+   (S8, zawsze bez `--unique-canary`); żaden z nich nie zawiera tekstu
+   kontrolnego, więc kryterium dotyczy wszystkich plików w `wyniki`.
 2. Żaden wiersz sondy nie zawiera treści, długości treści, nazwy programu,
    PID ani tytułu okna.
 3. Podczas blokady sesji sonda nie wypisuje pól `text`, `open` ani wartości
