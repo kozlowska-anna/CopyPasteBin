@@ -263,3 +263,105 @@ blokadę, choć właściciel był przez nią spowalniany.
   zależy także od rozdzielczości zegara systemu.
 - Zmiany schowka między uruchomieniami sondy (widoczne jako skoki numeru
   sekwencji, np. 313→357, 742→768) nie są rejestrowane ani przypisane.
+
+---
+
+## S8 — opóźnione udostępnianie danych (06.12.2026)
+
+**Ocena: PASS z zastrzeżeniami** — próby 1, 2, 3, 6 i 7 ważne; próby 4 i 5
+nieważne według kryterium 6, z przyczyny opisanej w „Lukach protokołu".
+
+Środowisko inne niż w poprzednich scenariuszach: Windows 11 Home 26H2,
+kompilacja **10.0.26300.9974** (wcześniej 10.0.26200), x64, historia `Win+V`
+włączona, `probe_version=0.2`. Narzędzia przebudowano tego dnia
+(`build.cmd` bez ostrzeżeń).
+
+**Odstępstwa od protokołu:**
+
+- Próby wykonał Claude, a nie osoba testująca: sondę i właściciela
+  uruchamiano w kartach panelu Terminal aplikacji Claude, przez skrypt
+  pomocniczy z tabelą opcji z protokołu (bez wpisywania poleceń ręcznie);
+  sondę zatrzymywano wysłanym `Ctrl+C`. Kopiowanie i wklejanie w próbie 6
+  wykonano przez sterowanie Notatnikiem (computer use).
+- Kolejność: próba 7 przed próbą 6 (próba 6 czekała na zgodę na sterowanie
+  Notatnikiem).
+- W próbie 6 pierwsze `Ctrl+A`/`Ctrl+C` trafiło w puste, przypadkiem otwarte
+  okno Notatnika; kopiowanie `abc` powtórzono w oknie z `abc`, nadal w czasie
+  oczekiwania sondy.
+- Opcjonalnej próby 7 z wyłączoną historią (`tekst-h0`) nie wykonano.
+
+### Fakty z dzienników
+
+Wszystkie dzienniki sondy zamknięte (`probe_summary`, `probe_stop`),
+`elevated=false`, `reentries=0`, `failed_opens=0`; po każdej próbie żaden
+program testowy nie działał; w żadnym dzienniku w `wyniki` nie występuje
+`CPB-STAGE0-CANARY`. Każdy właściciel: `owner_start` zgodny z tabelą, jeden
+`publish` z `open=ok`, `EXIT=0`, `owner_summary render_requests=1`.
+`seq_before` zdarzenia z `synthetic_fmt=present` zawsze równe `seq`
+właściciela.
+
+| Nr | Dzienniki (`s08-…`) | `synthetic_render` | `render_wait_ms` (sonda) | `render_result` / `render_ms` (właściciel) | Ważna |
+|---|---|---|---|---|---|
+| 1 | `d0-20261206-063103`, `d0-wl-20261206-063112` | `ok,error:0` | 1 | `set` / 0 | tak |
+| 2 | `d1000-20261206-063155`, `d1000-wl-20261206-063202` | `ok,error:0` | 1009 | `set` / 1007 | tak |
+| 3 | `d5000-20261206-063251`, `d5000-wl-20261206-063258` | `ok,error:0` | 5016 | `set` / 5008 | tak |
+| 4 | `nic-20261206-063337`, `nic-wl-20261206-063339` | `null,error:0` | 1017 | `withheld` / 1014 | nie (kryt. 6) |
+| 5 | `d120k-20261206-063422`, `d120k-wl-20261206-063424` | `null,error:1460` | **30015** | `set_failed` / 120005 | nie (kryt. 6) |
+| 6 | `d120k-abc-20261206-071442`, `d120k-abc-wl-20261206-071444` | `null,error:1460` | **30002** | `set_failed` / 120015 | tak |
+| 7 | `tekst-h1-20261206-064214`, `tekst-h1-wl-20261206-064216` | `-` | `-` | `render_request format=text` → `set` / 2006 | tak |
+
+Próba 7 (sonda bez `--render-synthetic`): `publish` z `text=delayed`,
+`synthetic=set`, `text_published=false`; sonda `text=true`,
+`render_requests=0`. Właściciel otrzymał `render_request format=text` przy
+`t=0.248`, 0,215 s po publikacji (`t=0.033`).
+
+Próba 6 (kopiowanie `abc` w czasie oczekiwania sondy): Notatnik reagował
+normalnie (zaznaczenie widoczne od razu, bez zawieszenia, bez komunikatu
+o błędzie). W dzienniku sondy brak zdarzenia po `abc`; u właściciela brak
+`clipboard_emptied`; numer sekwencji 1032 bez zmian aż do zakończenia
+właściciela. Wklejenie `Ctrl+V` po zatrzymaniu sondy wkleiło tekst testowy
+właściciela, nie `abc`.
+
+Żaden właściciel nie zapisał wiersza `cleanup`. W próbach 1–3 (format
+syntetyczny dostarczony) po zakończeniu właściciela sonda nie zarejestrowała
+zdarzenia. W próbach 4, 5 i 6 (format niedostarczony) przy zakończeniu
+właściciela pojawiło się jedno zdarzenie: `seq` +1, `text=true`,
+`synthetic_fmt=absent` (np. próba 4: sonda `t=17.440`; właściciel
+`render_all_request` `t=15.030`, przesunięcie zegarów 2,407 s).
+
+### Wniosek
+
+Windows przerywa oczekiwanie na opóźnione dane po około **30 s** (dwa
+pomiary: 30 015 i 30 002 ms) z kodem **1460** (`ERROR_TIMEOUT`); odpowiedź
+właściciela po tym czasie się nie zapisuje (`set_failed`). Do 5 s wołający
+czeka całe opóźnienie (różnica wobec czasu właściciela do 8 ms). Przez czas
+oczekiwania wołający trzyma schowek otwarty: kopiowanie w Notatniku nie
+zmieniło schowka i nie zostało później dokończone, a Notatnik nie
+poinformował o niepowodzeniu. Odpowiedź bez danych daje `null` z kodem
+błędu `0`. Przy włączonej historii `Win+V` inny składnik systemu poprosił
+o opóźniony tekst około 0,2 s po publikacji.
+
+### Luki protokołu (do poprawy przed kolejnym wykonaniem)
+
+- **Sprzątanie właściciela nie działa.** Wiersz `cleanup` nie pojawił się
+  w żadnej próbie: przy zamykaniu okna `render_all_request` przychodzi
+  wcześniej, a w `OnHandleDestroyed` okno nie jest już właścicielem
+  schowka. Tekst testowy zostaje w schowku po próbie. Protokół zakładał
+  zdarzenie po sprzątaniu.
+- **Zdarzenie przy zakończeniu właściciela z niedostarczonym formatem** nie
+  jest wśród wyjątków kryterium 6, więc unieważnia próby 4 i 5 (w próbie 6
+  zaliczone jako zdarzenie zamiast nieobecnego zdarzenia po sprzątaniu).
+  Jest powtarzalne — powtórzenie prób tego nie zmieni.
+
+### Ograniczenia dowodowe
+
+- To, że prośbę o tekst w próbie 7 wysłała usługa historii `Win+V`, jest
+  hipotezą; kod wyklucza tylko sondę. Bez próby `tekst-h0` nie ma porównania.
+- Przypisanie zdarzenia przy zakończeniu właściciela usunięciu
+  niedostarczonego formatu przez Windows jest hipotezą opartą na czasach.
+- Czy Notatnik w ogóle próbował otworzyć schowek, czy ponawiał próby —
+  nieustalone; wiadomo tylko, że schowek się nie zmienił.
+- Granica 30 s zmierzona dwa razy na jednym komputerze i jednej kompilacji;
+  pozostałe warianty wykonano po razie.
+- Zmiany schowka między próbami (np. `seq` 1010→1026 między próbą 7 a 6)
+  nie są rejestrowane ani przypisane.
