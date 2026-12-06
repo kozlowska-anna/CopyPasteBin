@@ -385,3 +385,86 @@ próbie 4). Prób 2, 3, 5, 6 i 7 poprawionym właścicielem nie powtarzano.
   pozostałe warianty wykonano po razie.
 - Zmiany schowka między próbami (np. `seq` 1010→1026 między próbą 7 a 6)
   nie są rejestrowane ani przypisane.
+
+---
+
+## S9 — zdarzenia sesji i zasilania (06.12.2026)
+
+**Ocena: PASS z zastrzeżeniem** — kroki 1–5 wykonane; kryterium narzędzi
+nr 3 spełnione; przy wylogowaniu dziennik nie ma `probe_summary` ani
+`probe_stop` (ograniczenie sondy, opis niżej).
+
+Środowisko jak w S8: Windows 11 Home 10.0.26300.9974, x64, historia `Win+V`
+włączona, `probe_version=0.2`, `owner_version=0.2`; uśpienie S3 dostępne
+(`powercfg /a`).
+
+**Odstępstwa od protokołu:**
+
+- Sondę i właściciela uruchamiał Claude (karty panelu Terminal, sonda
+  zatrzymywana wysłanym `Ctrl+C`); blokowanie, usypianie, przełączanie konta
+  i wylogowanie wykonała osoba testująca.
+- W kroku 5 sondę uruchomiono przez WMI (`Win32_Process.Create`, proces
+  nadrzędny `WmiPrvSE`), w osobnym oknie PowerShella, żeby nie była procesem
+  potomnym aplikacji Claude zamykanej przy wylogowaniu.
+
+### Fakty z dzienników
+
+Każdy krok ma osobny dziennik `s09-<krok>-…`; `elevated=false`,
+`own_session_known=true`, `failed_opens=0`, `other_session_events_ignored=0`
+we wszystkich krokach.
+
+| Krok | Dziennik | Wiersze sesji i zasilania (`t=` sondy) | Zmiany schowka |
+|---|---|---|---|
+| 1 `Win+L`, 10 s | `s09-1-blokada-20261206-073048` | `lock` 67.673, `unlock` 82.965 | brak |
+| 2 `Win+L` przy publikacjach | `s09-2-blokada-publ-20261206-073230` (+ `-wl-20261206-073349`) | `lock` 82.162, `unlock` 106.893 | 18, w tym 3 z `gate=locked` |
+| 3 uśpienie | `s09-3-uspienie-20261206-073454` | `lock` 148.303, `power suspend` 148.582, `resume_automatic` 176.061, `resume_suspend` 176.244, `unlock` 180.698 | 1 obce (niżej) |
+| 4 przełączenie konta | `s09-4-przelaczenie-20261206-073904` | `lock` 43.523, `console_disconnect` 53.859, `console_connect` 78.683, `unlock` 78.807 | brak |
+| 5 wylogowanie | `s09-5-wylogowanie-20261206-074048` | `query_end_session logoff=true` 76.926, `end_session ending=true logoff=true` 77.022, `listener_removed` 77.669 | brak |
+
+Wszystkie wiersze `session` mają `own_session_verified=true`; bramka sondy
+przełącza się na `locked` przy `lock` i na `open` przy `unlock`.
+
+**Krok 2.** Właściciel `--count 20 --interval-ms 2000 --vary`: 18 publikacji
+z `open=ok`, 2 z `open=failed`, `EXIT=3`. Sonda: 18 zdarzeń, `seq_before`
+zgodne z 18 wartościami `seq` właściciela; 3 zdarzenia w czasie blokady mają
+`gate=locked` i **nie mają** pól `text`, `open` ani formatów
+(`gated_updates=3`). Zegary zestawione przez publikację 1 (`seq=1054`:
+właściciel `t=0.030`, sonda `t=79.017`): blokada ≈ 3,2 s po starcie
+właściciela. Publikacje 3 i 4 (≈ 4–19 s) nie otworzyły schowka po 400
+próbach: `open_error=5`, `open_time=5to30s`. Publikacje 5–7 (22–26 s, ekran
+nadal zablokowany) i późniejsze — `open=ok`.
+
+**Krok 3.** Przed uśpieniem (`t=72.560`) jedno zdarzenie z `text=false` i
+wszystkimi formatami `absent` (opróżnienie schowka). Według osoby
+testującej w tym czasie usuwała z historii `Win+V` kafelki z tekstem
+testowym z S8; usunięcie kafelka bieżącej zawartości schowka jest
+prawdopodobną przyczyną (nie zweryfikowano osobną próbą). Zdarzenie nie
+wynika z działania narzędzi.
+Windows sam zablokował sesję przed uśpieniem (`lock` 0,3 s przed `suspend`).
+
+**Krok 5.** Brak wierszy `probe_summary` i `probe_stop`. W kodzie sondy
+podsumowanie zapisuje wyłącznie `Stop()`, wywoływane po `Ctrl+C`; przy
+wylogowaniu okno zostało zniszczone (`listener_removed`), a proces
+zakończony, zanim `Main` zapisał `probe_stop`.
+
+### Wniosek
+
+Sonda otrzymuje wszystkie badane zdarzenia własnej sesji: blokadę,
+odblokowanie, uśpienie i wybudzenie (dwa wiersze `resume_…`), odłączenie i
+podłączenie konsoli przy przełączeniu konta oraz `query_end_session` i
+`end_session` przy wylogowaniu. Podczas blokady nie odczytuje schowka.
+Zaraz po zablokowaniu ekranu schowek był przez około 15 s niedostępny dla
+innych programów (kod 5), potem — mimo trwającej blokady — znowu dostępny.
+
+### Ograniczenia dowodowe
+
+- Kto trzymał schowek przez ~15 s po zablokowaniu, nie wiadomo (hipoteza:
+  przełączanie na ekran blokady). Obserwacja z jednej blokady.
+- `other_session_events_ignored=0` w kroku 4 wynika z rejestracji
+  `NOTIFY_FOR_THIS_SESSION`: zdarzenia innych sesji w ogóle nie docierają,
+  więc licznik nie sprawdza filtra sesji.
+- Przy wylogowaniu sonda nie zapisuje podsumowania (ograniczenie narzędzia,
+  do poprawy: zapis podsumowania przy `end_session ending=true`).
+- Wartości `t=` po wybudzeniu: czy zegar sondy liczy czas uśpienia, nie
+  sprawdzano.
+- Każdy krok wykonano raz.
