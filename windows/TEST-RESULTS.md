@@ -536,3 +536,33 @@ w S8, próba 7); przy wyłączonej nikt o niego nie prosi.
   założenia nie robi).
 - Każde polecenie wykonano raz w każdej konfiguracji; konfiguracji z
   synchronizacją nie badano.
+
+---
+
+## S12 — uprawnienia (06.12.2026)
+
+**Ocena: PASS** — dotyczy wykonań S8, S9 i S11 z 06.12.2026 (wcześniejsze
+scenariusze mają własne zapisy `elevated=false` w swoich wpisach).
+
+### Fakty
+
+- Wszystkie 17 dzienników sondy z S8, S9 i S11 (14 z `probe_version=0.2`,
+  3 z `0.3`) ma w `probe_start` `elevated=false`.
+- Narzędzia kompilowano `build.cmd` kompilatorem wbudowanym w Windows
+  (.NET Framework 4.x), z konta zwykłego użytkownika; niczego nie
+  instalowano ani nie pobierano.
+- Wszystkie polecenia uruchamiano z konta zwykłego użytkownika: w kartach
+  panelu Terminal aplikacji Claude albo (S9, krok 5) przez WMI w osobnym
+  oknie PowerShella tego samego użytkownika.
+
+### Obserwacje osoby testującej
+
+- W czasie testów (ok. 6:24–8:21) nie pojawiło się żadne okno UAC — według
+  osoby testującej.
+
+### Ograniczenia dowodowe
+
+- Brak okna UAC opiera się na obserwacji osoby testującej; dzienniki go nie
+  rejestrują (`elevated=false` dotyczy tylko uruchomionej sondy).
+- Uprawnień właściciela i blokady nie zapisuje się w ich dziennikach; wszystkie
+  uruchamiano z tego samego, zwykłego konta co sondę.
