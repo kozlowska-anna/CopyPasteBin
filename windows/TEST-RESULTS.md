@@ -463,8 +463,15 @@ innych programów (kod 5), potem — mimo trwającej blokady — znowu dostępny
 - `other_session_events_ignored=0` w kroku 4 wynika z rejestracji
   `NOTIFY_FOR_THIS_SESSION`: zdarzenia innych sesji w ogóle nie docierają,
   więc licznik nie sprawdza filtra sesji.
-- Przy wylogowaniu sonda nie zapisuje podsumowania (ograniczenie narzędzia,
-  do poprawy: zapis podsumowania przy `end_session ending=true`).
+- Przy wylogowaniu sonda `0.2` nie zapisywała podsumowania (ograniczenie
+  narzędzia). Poprawione w `probe_version=0.3`, patrz niżej.
 - Wartości `t=` po wybudzeniu: czy zegar sondy liczy czas uśpienia, nie
   sprawdzano.
 - Każdy krok wykonano raz.
+
+**Sprawdzenie poprawki (06.12.2026, `probe_version=0.3`):** powtórzono
+krok 5 (`s09-5-wylogowanie-20261206-081240`, sonda uruchomiona przez WMI).
+Kolejno: `query_end_session logoff=true` 9.997, `end_session ending=true
+logoff=true` 10.008, `probe_summary` 10.011, `probe_stop reason=end_session`
+10.011, `listener_removed` 10.019. Dziennik zamknięty; po zalogowaniu żaden
+program testowy nie działał.

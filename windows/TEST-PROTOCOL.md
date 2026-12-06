@@ -502,7 +502,7 @@ Przy każdym kroku oczekiwany wynik ma jedną z czterech etykiet:
 #### Zanim zaczniesz S8
 
 1. Przebuduj narzędzia (`..\build.cmd` w `windows\build`). Wiersz
-   `probe_start` musi mieć `probe_version=0.2` **[kod]** — starsza sonda nie
+   `probe_start` musi mieć `probe_version=0.2` lub nowszą (obecnie `0.3`) **[kod]** — starsza sonda nie
    zapisuje czasu oczekiwania w milisekundach; jej wyniki nie nadają się do S8.
    Wiersz `owner_start` musi mieć `owner_version=0.2` **[kod]** — starszy
    właściciel nie opróżnia schowka na koniec próby (sprzątanie nigdy się nie
@@ -595,7 +595,7 @@ Wariant 120000 ms wykonuje się dwa razy (5 bez kopiowania, 6 z kopiowaniem),
 
 | Krok | Co zrobić | Oczekiwany wynik |
 |---|---|---|
-| 1 | Okno A: uruchom sondę. | `probe_start` z `probe_version=0.2` i `render_synthetic=true` (próba 7: `false`), `listener_registration ok=true` **[kod]** |
+| 1 | Okno A: uruchom sondę. | `probe_start` z `probe_version=0.2` lub nowszą i `render_synthetic=true` (próba 7: `false`), `listener_registration ok=true` **[kod]** |
 | 2 | Okno B: uruchom właściciela. | `owner_start` z wartościami z tabeli (`delay_synthetic_ms`, `delay_text_ms`, `render_nothing`, `stay_seconds`) i `owner_version=0.2`, potem `publish ... open=ok`, `owner_waiting` **[kod]** |
 | 3 | Patrz na okno A, niczego nie dotykaj. | próby 1–6: `render_wait_start request=1`, a po zakończeniu oczekiwania `clipboard_update` z `synthetic_fmt=present` i liczbą w `render_wait_ms` **[kod]**; próba 7: `clipboard_update` z `synthetic_render=-` i `render_wait_ms=-` **[kod]** |
 | 4 | Tylko próba 6: gdy w oknie A widać `render_wait_start`, a nie ma jeszcze kolejnego `clipboard_update`, odczekaj kilka sekund, w Notatniku zaznacz `abc` (`Ctrl+A`) i naciśnij `Ctrl+C`. | zapisz, czy Notatnik reagował normalnie, zawiesił się na chwilę, czy do końca oczekiwania; Notatnik reagował normalnie **[S8]** |
@@ -690,7 +690,7 @@ z nich. Każde inne zdarzenie z `synthetic_fmt=absent` jest obce.
 Próba jest **ważna**, gdy jednocześnie:
 
 1. dziennik sondy jest zamknięty (dokładnie jeden `probe_summary` i jeden
-   `probe_stop`), a `probe_start` ma `probe_version=0.2` i właściwe
+   `probe_stop`), a `probe_start` ma `probe_version=0.2` lub nowszą i właściwe
    `render_synthetic`;
 2. dziennik właściciela ma `owner_start` z parametrami zgodnymi z tabelą i
    `owner_version=0.2`, dokładnie jeden wiersz `publish` z `open=ok`, jeden
@@ -773,6 +773,12 @@ przez czas danego kroku.
 3. Uśpienie komputera i wznowienie.
 4. Przełączenie użytkownika (jeżeli istnieje drugie konto) i powrót.
 5. Wylogowanie przy działającej sondzie; po ponownym zalogowaniu otwórz plik.
+   Sondę uruchom w osobnym oknie PowerShella, które nie jest częścią programu
+   zamykanego przy wylogowaniu (np. nie w terminalu wbudowanym w inną
+   aplikację). Od `probe_version=0.3` sonda zaraz po `end_session ending=true`
+   zapisuje `probe_summary` i `probe_stop reason=end_session` **[kod]**; po
+   nich może jeszcze pojawić się `listener_removed`. Sonda `0.2` kończyła
+   dziennik bez tych wierszy (S9, 06.12.2026).
 
 Zapisz: które wiersze `session`, `power`, `query_end_session`, `end_session`
 się pojawiły; czy podczas blokady wiersze `clipboard_update` miały
