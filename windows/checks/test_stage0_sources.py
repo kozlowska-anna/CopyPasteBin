@@ -332,9 +332,27 @@ class Stage0DelayedRenderingTests(unittest.TestCase):
     def test_owner_cleanup_and_summary_lines(self):
         owner = read("SyntheticOwner.cs")
         self.assertIn('"emptied_own_data=" + Fmt.Flag(emptied) +\n'
-                      '                    " open=" + (opened ? "ok" : "failed")', owner)
+                      '                " still_owner=true" +\n'
+                      '                " open=" + (opened ? "ok" : "failed")', owner)
+        self.assertIn('"emptied_own_data=false still_owner=false"', owner)
         summary = owner.index('log.Write("owner_summary"')
         self.assertLess(summary, owner.index('log.Write("owner_stop", "");'))
+
+    def test_owner_cleanup_runs_before_the_window_is_destroyed(self):
+        # S8 (06.12.2026): during window destruction Windows no longer reports
+        # the window as the owner, so the cleanup must run in Stop().
+        owner = strip_comments_and_strings(read("SyntheticOwner.cs"))
+        stop = method_body(owner, "public void Stop()", "private void ReleaseOwnData()")
+        release = stop.index("ReleaseOwnData();")
+        self.assertLess(release, stop.index("Application.ExitThread();"))
+        self.assertIn("if (plan.Delayed)", stop)
+        self.assertNotIn("OnHandleDestroyed", owner)
+        cleanup = method_body(owner, "private void ReleaseOwnData()",
+                              "protected override void OnHandleCreated(")
+        self.assertEqual(cleanup.count("Native.EmptyClipboard()"), 1)
+        self.assertLess(cleanup.index("Native.GetClipboardOwner() == windowHandle"),
+                        cleanup.index("Native.EmptyClipboard()"))
+        self.assertIn('" owner_version=0.2"', read("SyntheticOwner.cs"))
 
     def test_s8_uses_only_options_the_tools_accept(self):
         section = protocol_section("### S8.", "### S9.")
@@ -371,7 +389,8 @@ class Stage0DelayedRenderingTests(unittest.TestCase):
                       "render_request", "render_result", "clipboard_emptied",
                       "render_all_request", "emptied_own_data", "delay_synthetic_ms",
                       "delay_text_ms", "render_nothing", "stay_seconds",
-                      "owner_waiting", "synthetic_render", "listener_removed"):
+                      "owner_waiting", "synthetic_render", "listener_removed",
+                      "still_owner", "owner_version"):
             self.assertIn(token, section, token)
             self.assertIn(token, sources, token)
         self.assertIn("probe_version=0.2", section)

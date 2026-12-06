@@ -55,7 +55,42 @@ namespace CopyPasteBin.Stage0
             if (stopped)
                 return;
             stopped = true;
+            if (plan.Delayed)
+                ReleaseOwnData();
             Application.ExitThread();
+        }
+
+        /// <summary>
+        /// Promised delayed data must not outlive this process. This runs while
+        /// the window still exists: during window destruction Windows no longer
+        /// reports this window as the clipboard owner (observed in S8,
+        /// 06.12.2026), so a cleanup there never ran.
+        /// </summary>
+        private void ReleaseOwnData()
+        {
+            bool stillOwner = Native.GetClipboardOwner() == windowHandle;
+            if (!stillOwner)
+            {
+                log.Write("cleanup", "emptied_own_data=false still_owner=false");
+                return;
+            }
+            bool emptied = false;
+            int openError;
+            int openAttempts;
+            TimeSpan openTime;
+            bool opened = Open(out openError, out openAttempts, out openTime);
+            if (opened)
+            {
+                emptied = Native.EmptyClipboard();
+                Native.CloseClipboard();
+            }
+            // The original field stays first; diagnostics are appended.
+            log.Write("cleanup",
+                "emptied_own_data=" + Fmt.Flag(emptied) +
+                " still_owner=true" +
+                " open=" + (opened ? "ok" : "failed") +
+                " open_error=" + Fmt.Number(openError) +
+                " open_attempts=" + Fmt.Number(openAttempts));
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -66,31 +101,6 @@ namespace CopyPasteBin.Stage0
             formatHistory = Native.RegisterClipboardFormat(Native.FormatHistory);
             formatCloud = Native.RegisterClipboardFormat(Native.FormatCloud);
             formatSynthetic = Native.RegisterClipboardFormat(Native.FormatSynthetic);
-        }
-
-        protected override void OnHandleDestroyed(EventArgs e)
-        {
-            // Promised delayed data must not outlive this process.
-            if (plan.Delayed && Native.GetClipboardOwner() == windowHandle)
-            {
-                bool emptied = false;
-                int openError;
-                int openAttempts;
-                TimeSpan openTime;
-                bool opened = Open(out openError, out openAttempts, out openTime);
-                if (opened)
-                {
-                    emptied = Native.EmptyClipboard();
-                    Native.CloseClipboard();
-                }
-                // The original field stays first; diagnostics are appended.
-                log.Write("cleanup",
-                    "emptied_own_data=" + Fmt.Flag(emptied) +
-                    " open=" + (opened ? "ok" : "failed") +
-                    " open_error=" + Fmt.Number(openError) +
-                    " open_attempts=" + Fmt.Number(openAttempts));
-            }
-            base.OnHandleDestroyed(e);
         }
 
         protected override void WndProc(ref Message m)
@@ -481,7 +491,8 @@ namespace CopyPasteBin.Stage0
                     " delay_text_ms=" + OptionalNumber(plan.DelayTextMs, 0) +
                     " delay_synthetic_ms=" + OptionalNumber(plan.DelaySyntheticMs, 0) +
                     " render_nothing=" + Fmt.Flag(plan.RenderNothing) +
-                    " stay_seconds=" + OptionalNumber(plan.StaySeconds, 1));
+                    " stay_seconds=" + OptionalNumber(plan.StaySeconds, 1) +
+                    " owner_version=0.2");
                 if (plan.UniqueCanary)
                     log.Write("canary_id", "value=" + plan.CanaryId);
                 using (OwnerWindow window = new OwnerWindow(log, plan))
