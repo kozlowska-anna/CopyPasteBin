@@ -475,3 +475,64 @@ Kolejno: `query_end_session logoff=true` 9.997, `end_session ending=true
 logoff=true` 10.008, `probe_summary` 10.011, `probe_stop reason=end_session`
 10.011, `listener_removed` 10.019. Dziennik zamknięty; po zalogowaniu żaden
 program testowy nie działał.
+
+---
+
+## S11 — historia i synchronizacja Windows (06.12.2026)
+
+**Ocena: PASS** — dwie konfiguracje (historia włączona, historia
+wyłączona); trzecia (historia i synchronizacja) nie wykonana, bo
+synchronizacja nie jest używana (`EnableCloudClipboard` nieustawione), a
+protokół każe jej nie włączać specjalnie do testu.
+
+Środowisko jak w S8/S9; `probe_version=0.3`, `owner_version=0.2`.
+Historię wyłączyła osoba testująca w Ustawieniach
+(`EnableClipboardHistory` 1 → 0, sprawdzone w rejestrze).
+
+**Odstępstwa od protokołu:**
+
+- Polecenia uruchamiał Claude (karty panelu Terminal, skrypt z listą
+  poleceń); jeden dziennik sondy na konfigurację, osobny dziennik dla każdego
+  uruchomienia właściciela.
+- **Dodatek:** w każdej konfiguracji piąte polecenie z opóźnionym tekstem
+  (`--delay-text-ms 2000 --stay-seconds 15`). Polecenia z S1 i S5 nie używają
+  opóźnionego renderowania, więc same nie mogą wywołać `render_request`, które
+  protokół każe porównywać. Dodatek odpowiada też pominiętej w S8 próbie 7 z
+  historią wyłączoną (`tekst-h0`).
+- Historii `Win+V` nie oglądano.
+
+### Fakty z dzienników
+
+Dzienniki sondy: `s11-h1-20261206-081611` (historia włączona),
+`s11-h0-20261206-082049` (wyłączona); właściciel: `s11-<konf>-wl-<polecenie>-…`.
+W obu: dziennik zamknięty, `failed_opens=0`, `reentries=0`, sonda
+`render_requests=0`; każdy właściciel `open=ok`, `EXIT=0`.
+
+| Polecenie | Historia włączona: `seq`, zdarzenia | Historia wyłączona: `seq`, zdarzenia |
+|---|---|---|
+| S1 (bez opcji) | 6 (od 0), 1 | 42 (od 36), 1 |
+| `--exclude-monitor` | 13, 1 | 49, 1 |
+| `--history 0` | 20, 1 | 56, 1 |
+| `--history 1` | 27, 1 | 63, 1 |
+| dodatek: opóźniony tekst | 33, 1 + 1 po sprzątaniu | 69, 1 + 1 po sprzątaniu |
+| `render_request format=text` (dodatek) | **1**, 0,22 s po publikacji | **0** |
+
+W obu konfiguracjach: jedna zmiana schowka na jedną publikację; numer
+sekwencji rośnie o 7 przy zwykłej publikacji i o 6 przy opóźnionym tekście;
+`exclude_monitor`, `history_fmt` i `history_val` (`0`, `1`) odczytane tak
+samo; przy opóźnionym tekście sonda widzi `text=true`.
+
+### Wniosek
+
+Ustawienie historii nie zmienia liczby zdarzeń, przyrostu numerów sekwencji
+ani tego, co odczytuje sonda. Zmienia jedno: przy włączonej historii inny
+składnik systemu prosi o opóźniony tekst około 0,2 s po publikacji (tak samo
+w S8, próba 7); przy wyłączonej nikt o niego nie prosi.
+
+### Ograniczenia dowodowe
+
+- Zależność prośby o tekst od ustawienia historii wskazuje na usługę historii
+  schowka, ale jej nie dowodzi (nie identyfikowano procesu — sonda tego z
+  założenia nie robi).
+- Każde polecenie wykonano raz w każdej konfiguracji; konfiguracji z
+  synchronizacją nie badano.
