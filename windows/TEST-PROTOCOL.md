@@ -488,14 +488,15 @@ Każda próba to **osobne uruchomienie sondy i właściciela, z osobnymi
 dziennikami**. Próby wykonuje się pojedynczo, w kolejności z tabeli. Po każdej
 próbie sprawdza się jej ważność, zanim zacznie się następną.
 
-#### Trzy rodzaje oczekiwań — nie myl ich
+#### Cztery rodzaje oczekiwań — nie myl ich
 
-Przy każdym kroku oczekiwany wynik ma jedną z trzech etykiet:
+Przy każdym kroku oczekiwany wynik ma jedną z czterech etykiet:
 
 | Etykieta | Co znaczy | Gdy obserwacja się różni |
 |---|---|---|
 | **[kod]** | wynika wprost z kodu narzędzi | podejrzenie błędu narzędzia — opisz, nie interpretuj jako zachowania Windows |
 | **[S7]** | zaobserwowano już na Windows w S7 (jedna seria) | zapisz różnicę |
+| **[S8]** | zaobserwowano w S8 06.12.2026 (jedno wykonanie, Windows 11 10.0.26300, właściciel sprzed `owner_version=0.2`) — patrz [TEST-RESULTS.md](TEST-RESULTS.md) | zapisz różnicę; to nadal pojedyncza obserwacja, nie reguła |
 | **[hipoteza]** | zachowanie Windows nieustalone | **każdy** wynik jest wynikiem; zapisz, co pokazały dzienniki |
 
 #### Zanim zaczniesz S8
@@ -503,6 +504,9 @@ Przy każdym kroku oczekiwany wynik ma jedną z trzech etykiet:
 1. Przebuduj narzędzia (`..\build.cmd` w `windows\build`). Wiersz
    `probe_start` musi mieć `probe_version=0.2` **[kod]** — starsza sonda nie
    zapisuje czasu oczekiwania w milisekundach; jej wyniki nie nadają się do S8.
+   Wiersz `owner_start` musi mieć `owner_version=0.2` **[kod]** — starszy
+   właściciel nie opróżnia schowka na koniec próby (sprzątanie nigdy się nie
+   wykonywało **[S8]**).
 2. Zapisz, czy historia `Win+V` jest włączona. Nie zmieniaj tego ustawienia
    w trakcie prób 1–6.
 3. Zapisz wcześniej to, czego potrzebujesz ze schowka: każde uruchomienie
@@ -523,11 +527,12 @@ W próbach 5 i 6 właściciel nie odpowiada przez 120 s. Wtedy:
   `Ctrl+C`, bo opóźnienie trwa w wątku jego okna **[kod]**. To zamierzone.
 - **Okno A (sonda) nie reaguje**, dopóki czeka na dane: ostatni widoczny wiersz
   to `render_wait_start`, a `Ctrl+C` zostanie obsłużone dopiero po końcu
-  oczekiwania **[kod]**.
+  oczekiwania **[kod]**. Windows przerwał to oczekiwanie po około 30 s
+  **[S8]**.
 - Przez cały czas oczekiwania sonda trzyma schowek otwarty **[kod]**. Inne
-  programy mogą nie móc kopiować ani wklejać albo mogą chwilowo przestać
-  odpowiadać **[hipoteza]**. Nie używaj schowka poza krokiem przewidzianym w
-  próbie 6.
+  programy nie mogą wtedy kopiować: kopiowanie w Notatniku nie zmieniło
+  schowka, a Notatnik nie pokazał żadnego błędu **[S8]**. Nie używaj schowka
+  poza krokiem przewidzianym w próbie 6.
 - Nie zamykaj okien krzyżykiem i nie używaj `Stop-Process` przed limitem
   awaryjnym.
 
@@ -591,13 +596,13 @@ Wariant 120000 ms wykonuje się dwa razy (5 bez kopiowania, 6 z kopiowaniem),
 | Krok | Co zrobić | Oczekiwany wynik |
 |---|---|---|
 | 1 | Okno A: uruchom sondę. | `probe_start` z `probe_version=0.2` i `render_synthetic=true` (próba 7: `false`), `listener_registration ok=true` **[kod]** |
-| 2 | Okno B: uruchom właściciela. | `owner_start` z wartościami z tabeli (`delay_synthetic_ms`, `delay_text_ms`, `render_nothing`, `stay_seconds`), potem `publish ... open=ok`, `owner_waiting` **[kod]** |
+| 2 | Okno B: uruchom właściciela. | `owner_start` z wartościami z tabeli (`delay_synthetic_ms`, `delay_text_ms`, `render_nothing`, `stay_seconds`) i `owner_version=0.2`, potem `publish ... open=ok`, `owner_waiting` **[kod]** |
 | 3 | Patrz na okno A, niczego nie dotykaj. | próby 1–6: `render_wait_start request=1`, a po zakończeniu oczekiwania `clipboard_update` z `synthetic_fmt=present` i liczbą w `render_wait_ms` **[kod]**; próba 7: `clipboard_update` z `synthetic_render=-` i `render_wait_ms=-` **[kod]** |
-| 4 | Tylko próba 6: gdy w oknie A widać `render_wait_start`, a nie ma jeszcze kolejnego `clipboard_update`, odczekaj kilka sekund, w Notatniku zaznacz `abc` (`Ctrl+A`) i naciśnij `Ctrl+C`. | zapisz, czy Notatnik reagował normalnie, zawiesił się na chwilę, czy do końca oczekiwania **[hipoteza]** |
-| 5 | Czekaj, aż okno B samo wypisze `owner_summary`, `owner_stop` i `EXIT=`. | `EXIT=0` **[kod]**; `render_all_request` przy zakończeniu **[S7]** |
-| 6 | Poczekaj, aż w oknie A pojawi się zdarzenie po sprzątaniu (zwykle kilka sekund). | jeśli dziennik właściciela ma `cleanup emptied_own_data=true`: jedno `clipboard_update` z `text=false` i `synthetic_fmt=absent` **[hipoteza]** (wyniki S4 nie są jeszcze udokumentowane) |
+| 4 | Tylko próba 6: gdy w oknie A widać `render_wait_start`, a nie ma jeszcze kolejnego `clipboard_update`, odczekaj kilka sekund, w Notatniku zaznacz `abc` (`Ctrl+A`) i naciśnij `Ctrl+C`. | zapisz, czy Notatnik reagował normalnie, zawiesił się na chwilę, czy do końca oczekiwania; Notatnik reagował normalnie **[S8]** |
+| 5 | Czekaj, aż okno B samo wypisze `cleanup`, `owner_summary`, `owner_stop` i `EXIT=`. | `cleanup` przed `owner_summary`; gdy właściciel jest nadal właścicielem schowka i otworzył go: `cleanup emptied_own_data=true still_owner=true open=ok` **[kod]**; `EXIT=0` **[kod]**. Po opróżnieniu nadal przychodzi `render_all_request`, a przed `cleanup` jest `clipboard_emptied` **[S8]** (sprawdzenie poprawki, próby 1 i 4) |
+| 6 | Poczekaj, aż w oknie A pojawi się zdarzenie z końca próby (zwykle kilka sekund). | jeśli `cleanup emptied_own_data=true`: jedno `clipboard_update` z `text=false` i `synthetic_fmt=absent` **[S8]**; w przeciwnym razie patrz „Oczekiwane zdarzenia bez formatu syntetycznego" |
 | 7 | Okno A: `Ctrl+C`. | `probe_summary`, `listener_removed`, `probe_stop` **[kod]** |
-| 8 | Tylko próba 6: kliknij w Notatniku na końcu tekstu i naciśnij `Ctrl+V`. | zapisz, czy wkleiło się `abc` (czyli czy kopiowanie się udało) **[hipoteza]**; wklejanie nie zmienia schowka, a sonda już nie działa, więc niczego nie zapisze |
+| 8 | Tylko próba 6: kliknij w Notatniku na końcu tekstu i naciśnij `Ctrl+V`. | zapisz, czy wkleiło się `abc` (czyli czy kopiowanie się udało); nie wkleiło się — kopiowanie się nie udało **[S8]**. Jeżeli kopiowanie się nie udało, a właściciel zapisał `cleanup emptied_own_data=true`, schowek jest pusty i nic się nie wklei **[kod]**. Wklejanie nie zmienia schowka, a sonda już nie działa, więc niczego nie zapisze |
 | 9 | Kontrola dziennika sondy (poniżej). | dokładnie jeden `probe_summary` i jeden `probe_stop` **[kod]** |
 | 10 | Kontrola procesów (poniżej). | polecenie nic nie wypisuje **[kod]** |
 
@@ -624,15 +629,15 @@ Wspólne dla prób 1–6 **[kod]**: wiersz `publish` ma `open=ok`, `text=set`,
 render_ms=...` dla każdego otrzymanego żądania; sonda zapisuje
 `render_wait_start request=N` przed każdym własnym żądaniem.
 
-| Nr | [kod] | [hipoteza] |
+| Nr | [kod] | [S8] i [hipoteza] |
 |---|---|---|
-| 1 | `render_result data=set`, `render_ms` mały | `synthetic_render=ok,error:0,...`; `render_wait_ms` rzędu kilku ms |
-| 2 | `render_result data=set`, `render_ms` co najmniej ok. 1000 | `synthetic_render=ok`; `render_wait_ms` bliski `render_ms` (sonda czeka całe opóźnienie) |
-| 3 | jak 2, `render_ms` co najmniej ok. 5000 | jak 2, około 5000 |
-| 4 | `render_result data=withheld`, `render_ms` co najmniej ok. 1000 | `synthetic_render=null,error:<kod>` — zapisz kod; `render_wait_ms` około 1000 |
-| 5 | `render_result` po ok. 120 s, `render_ms` co najmniej ok. 120000; do tego czasu okno B milczy | **wariant A:** Windows czeka na właściciela — `render_wait_ms` około 120000, `synthetic_render=ok`, `data=set`. **Wariant B:** Windows przerywa oczekiwanie po czasie T — `render_wait_ms` około T, `synthetic_render=null`, a później `data=set_failed` albo `data=set`. Żadnego wariantu nie zakłada się z góry |
-| 6 | jak 5; jeśli kopiowanie `abc` się udało, właściciel nie jest już właścicielem schowka, więc w jego dzienniku **nie ma** wiersza `cleanup` | czy kopiowanie się udało; czy i kiedy właściciel zapisał `clipboard_emptied`; czy zdarzenie po `abc` (`text=true`, `synthetic_fmt=absent`) pojawia się w sondzie dopiero po końcu oczekiwania |
-| 7 | `publish` ma `text=delayed`, `synthetic=set`, `text_published=false`; sonda nie prosi o żaden format: `probe_summary` ma `render_requests=0` | `clipboard_update` ma `text=true` (zapowiedziany format jest widoczny jako dostępny); czy właściciel dostał `render_request format=text` |
+| 1 | `render_result data=set`, `render_ms` mały | **[S8]** `synthetic_render=ok,error:0`; `render_wait_ms` = 1 |
+| 2 | `render_result data=set`, `render_ms` co najmniej ok. 1000 | **[S8]** `synthetic_render=ok`; `render_wait_ms` bliski `render_ms` (1009 wobec 1007 — sonda czeka całe opóźnienie) |
+| 3 | jak 2, `render_ms` co najmniej ok. 5000 | **[S8]** jak 2 (5016 wobec 5008) |
+| 4 | `render_result data=withheld`, `render_ms` co najmniej ok. 1000 | **[S8]** `synthetic_render=null,error:0`; `render_wait_ms` około 1000 |
+| 5 | `render_result` po ok. 120 s, `render_ms` co najmniej ok. 120000; do tego czasu okno B milczy | **[S8]** Windows przerywa oczekiwanie po około 30 s: `render_wait_ms` około 30000, `synthetic_render=null,error:1460` (`ERROR_TIMEOUT`), a po 120 s `data=set_failed`. Inny wynik (np. dłuższe oczekiwanie, `data=set`) zapisz jako różnicę |
+| 6 | jak 5; jeśli kopiowanie `abc` się udało, właściciel nie jest już właścicielem schowka, więc `cleanup` ma `still_owner=false` | **[S8]** kopiowanie się nie udało: brak zdarzenia po `abc`, `seq` bez zmian do końca próby. `clipboard_emptied` nie świadczy o kopiowaniu — przy `still_owner=true` wywołuje go samo sprzątanie **[S8]** |
+| 7 | `publish` ma `text=delayed`, `synthetic=set`, `text_published=false`; sonda nie prosi o żaden format: `probe_summary` ma `render_requests=0` | **[S8]** `clipboard_update` ma `text=true`; przy historii `Win+V` włączonej właściciel dostał `render_request format=text` około 0,2 s po publikacji. Kto go wysłał — **[hipoteza]** |
 
 **Jak czytać czasy.** `render_wait_ms` (sonda) to zmierzony czas wywołania
 `GetClipboardData`; `render_ms` (właściciel) to czas od otrzymania żądania do
@@ -662,15 +667,23 @@ wskazywania przyczyny. To samo dotyczy `render_request format=text` w próbie
 
 #### Oczekiwane zdarzenia bez formatu syntetycznego
 
-Zasada „obcego zdarzenia" z kroku 7 „Przebiegu każdej próby" ma w S8 dwa
+Zasada „obcego zdarzenia" z kroku 7 „Przebiegu każdej próby" ma w S8 trzy
 wyjątki. Te zdarzenia (`synthetic_fmt=absent`) są **oczekiwane, nie obce**:
 
 1. **Zdarzenie po sprzątaniu** — co najwyżej jedno, z `text=false`, tylko gdy
    dziennik właściciela ma `cleanup emptied_own_data=true`;
-2. **Zdarzenie po `abc`** — tylko w próbie 6, co najwyżej jedno, z
+2. **Zdarzenie przy zakończeniu właściciela bez sprzątania** — co najwyżej
+   jedno, z dowolnym `text`, tylko gdy dziennik właściciela **nie ma**
+   `cleanup emptied_own_data=true`, a format nie został dostarczony
+   (`render_result data=withheld` albo `data=set_failed`). Pojawiło się w
+   próbach 4, 5 i 6 przy starszym właścicielu: `seq` +1, `text=true`, w chwili
+   jego zamykania **[S8]**. Że to Windows usuwa wtedy niedostarczony format —
+   **[hipoteza]**;
+3. **Zdarzenie po `abc`** — tylko w próbie 6, co najwyżej jedno, z
    `text=true`.
 
-Każde inne zdarzenie z `synthetic_fmt=absent` jest obce.
+Wyjątki 1 i 2 wykluczają się: w jednej próbie może wystąpić co najwyżej jedno
+z nich. Każde inne zdarzenie z `synthetic_fmt=absent` jest obce.
 
 #### Kryteria ważności próby S8
 
@@ -679,9 +692,10 @@ Próba jest **ważna**, gdy jednocześnie:
 1. dziennik sondy jest zamknięty (dokładnie jeden `probe_summary` i jeden
    `probe_stop`), a `probe_start` ma `probe_version=0.2` i właściwe
    `render_synthetic`;
-2. dziennik właściciela ma `owner_start` z parametrami zgodnymi z tabelą,
-   dokładnie jeden wiersz `publish` z `open=ok`, a także `owner_summary` i
-   `owner_stop`; zapisano `EXIT=0`;
+2. dziennik właściciela ma `owner_start` z parametrami zgodnymi z tabelą i
+   `owner_version=0.2`, dokładnie jeden wiersz `publish` z `open=ok`, jeden
+   wiersz `cleanup`, a także `owner_summary` i `owner_stop`; zapisano
+   `EXIT=0`;
 3. nie użyto `Stop-Process`, a po próbie nie działa żaden program testowy;
 4. w dzienniku sondy jest zdarzenie z `synthetic_fmt=present`, którego
    `seq_before` równa się `seq` z wiersza `publish`; w próbach 1–6 poprzedza
@@ -695,7 +709,8 @@ nowymi dziennikami (nowe `$stamp` i `$wstamp`).
 
 **Wyniki do opisania, nie warunki ważności:** dodatkowe zdarzenia z
 `synthetic_fmt=present`; różnica liczby żądań renderowania; `set_failed` w
-`render_result`; `cleanup ... open=failed`; zachowanie Notatnika.
+`render_result`; `cleanup ... open=failed` albo `still_owner=false`;
+zachowanie Notatnika.
 
 **Pomiar zakłócony:** jeżeli `probe_summary` ma `reentries` większe niż `0`
 (albo w dzienniku jest wiersz `probe_reentry`), sonda zaczęła obsługę
@@ -708,15 +723,17 @@ liczbą przy `synthetic_render=-` albo `-` przy innym `synthetic_render`;
 `render_requests` w `probe_summary` różne od liczby wierszy
 `render_wait_start`; numery `request=` właściciela nie po kolei; `render_ms`
 wyraźnie (o ponad 20 ms) mniejsze niż ustawione opóźnienie; w próbie 7
-`render_requests` sondy większe niż `0`.
+`render_requests` sondy większe niż `0`; brak wiersza `cleanup` przy
+`owner_version=0.2`; `cleanup` z `still_owner=true` i `open=ok`, ale
+`emptied_own_data=false`.
 
 #### Co zapisać po każdej próbie
 
 - nazwy obu dzienników i `EXIT`;
 - z dziennika właściciela: wiersz `publish` (`text`, `synthetic`,
   `text_published`, `seq`); każdy `render_request` i `render_result` (`t=`,
-  `request=`, `data=`, `render_ms`); `cleanup` (lub jego brak);
-  `clipboard_emptied`; `owner_summary`;
+  `request=`, `data=`, `render_ms`); `cleanup` w całości;
+  `clipboard_emptied`; `render_all_request` (lub jego brak); `owner_summary`;
 - z dziennika sondy: dla każdego `clipboard_update` — `seq_before`,
   `seq_after`, `text`, `synthetic_fmt`, `synthetic_render`, `render_wait_ms`,
   `t=`; `probe_summary` w całości;
@@ -735,6 +752,13 @@ próby; dziennik właściciela w `..\wyniki`; `--stay-seconds` zamiast `Ctrl+C`
 u właściciela; wariant bez danych (`nic`) przed wariantami 120000 ms; wariant
 120000 ms rozdzielony na próbę bez kopiowania i z kopiowaniem; czasy w
 milisekundach z dzienników zamiast przedziałów.
+
+Poprawki po wykonaniu S8 06.12.2026: właściciel opróżnia schowek w chwili
+zakończenia, zanim okno zacznie się zamykać (`owner_version=0.2`; wcześniej
+sprzątanie nigdy się nie wykonywało), a wiersz `cleanup` jest zawsze i ma pole
+`still_owner`; nowy wyjątek 2 w „Oczekiwanych zdarzeniach bez formatu
+syntetycznego"; etykieta **[S8]** dla zachowań zaobserwowanych w tym
+wykonaniu.
 
 ### S9. Zdarzenia sesji i zasilania
 

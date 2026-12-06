@@ -353,6 +353,26 @@ o opóźniony tekst około 0,2 s po publikacji.
   zaliczone jako zdarzenie zamiast nieobecnego zdarzenia po sprzątaniu).
   Jest powtarzalne — powtórzenie prób tego nie zmieni.
 
+**Stan luk (po wykonaniu):** obie poprawiono w protokole i we właścicielu
+(`owner_version=0.2`): sprzątanie przeniesiono przed zamykanie okna, a
+zdarzenie przy zakończeniu właściciela bez sprzątania dodano jako wyjątek 2
+kryterium 6. Według tego wyjątku zdarzenia z prób 4 i 5 są oczekiwane.
+Ocena powyżej zostaje bez zmian, bo poprawiony protokół wymaga też nowego
+właściciela (`owner_version=0.2`, wiersz `cleanup`), którego w tym wykonaniu
+nie było.
+
+**Sprawdzenie poprawki (06.12.2026, `owner_version=0.2`):** powtórzono
+próby 1 (`d0-20261206-072526`, `d0-wl-20261206-072528`) i 4
+(`nic-20261206-072603`, `nic-wl-20261206-072605`). Obie ważne według
+poprawionego protokołu. U właściciela kolejno `clipboard_emptied`,
+`cleanup emptied_own_data=true still_owner=true open=ok`,
+`render_all_request`, `owner_summary`, `owner_stop`, `EXIT=0`. W sondzie
+przy zakończeniu właściciela dokładnie jedno zdarzenie: `seq` +1,
+`text=false`, `synthetic_fmt=absent` (wyjątek 1); w próbie 4 nie ma już
+zdarzenia z `text=true` z pierwszego wykonania. Pozostałe wartości jak
+wcześniej (`render_wait_ms` 2 i 1012, `synthetic_render=null,error:0` w
+próbie 4). Prób 2, 3, 5, 6 i 7 poprawionym właścicielem nie powtarzano.
+
 ### Ograniczenia dowodowe
 
 - To, że prośbę o tekst w próbie 7 wysłała usługa historii `Win+V`, jest
