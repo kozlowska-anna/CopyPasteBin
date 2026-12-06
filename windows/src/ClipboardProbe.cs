@@ -33,6 +33,7 @@ namespace CopyPasteBin.Stage0
         private bool sessionRegistered;
         private bool locked;
         private bool stopped;
+        private bool stopLogged;
         private long updates;
         private long gatedUpdates;
         private long failedOpens;
@@ -63,11 +64,38 @@ namespace CopyPasteBin.Stage0
                 log.Write("probe_error", "kind=no_window");
         }
 
+        /// <summary>True once probe_stop was written while the session ended.</summary>
+        public bool StopLogged
+        {
+            get { return stopLogged; }
+        }
+
         public void Stop()
         {
             if (stopped)
                 return;
             stopped = true;
+            WriteSummary();
+            Application.ExitThread();
+        }
+
+        /// <summary>
+        /// On sign-out Windows ends the process soon after WM_ENDSESSION, before
+        /// Main can write probe_stop (S9, 06.12.2026), so the closing lines are
+        /// written here. Nothing else changes: the window is left to Windows.
+        /// </summary>
+        private void OnSessionEnding()
+        {
+            if (stopped)
+                return;
+            stopped = true;
+            WriteSummary();
+            log.Write("probe_stop", "reason=end_session");
+            stopLogged = true;
+        }
+
+        private void WriteSummary()
+        {
             log.Write(
                 "probe_summary",
                 "clipboard_updates=" + Fmt.Number(updates) +
@@ -76,7 +104,6 @@ namespace CopyPasteBin.Stage0
                 " other_session_events_ignored=" + Fmt.Number(foreignSessionEvents) +
                 " render_requests=" + Fmt.Number(renderRequests) +
                 " reentries=" + Fmt.Number(reentries));
-            Application.ExitThread();
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -151,6 +178,8 @@ namespace CopyPasteBin.Stage0
                             "end_session",
                             "ending=" + Fmt.Flag(m.WParam != IntPtr.Zero) +
                             " " + EndSessionFlags(m.LParam.ToInt64()));
+                        if (m.WParam != IntPtr.Zero)
+                            OnSessionEnding();
                         break;
                 }
             }
@@ -461,9 +490,10 @@ namespace CopyPasteBin.Stage0
             {
                 bool presenceOnly = options.Has("--presence-only");
                 bool renderSynthetic = options.Has("--render-synthetic");
+                bool stopAlreadyLogged = false;
                 log.Write(
                     "probe_start",
-                    "probe_version=0.2" +
+                    "probe_version=0.3" +
                     " elevated=" + ElevatedState() +
                     " presence_only=" + Fmt.Flag(presenceOnly) +
                     " render_synthetic=" + Fmt.Flag(renderSynthetic) +
@@ -486,8 +516,10 @@ namespace CopyPasteBin.Stage0
                         }
                     };
                     Application.Run();
+                    stopAlreadyLogged = window.StopLogged;
                 }
-                log.Write("probe_stop", "");
+                if (!stopAlreadyLogged)
+                    log.Write("probe_stop", "");
             }
             return 0;
         }

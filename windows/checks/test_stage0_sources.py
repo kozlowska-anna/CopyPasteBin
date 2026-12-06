@@ -393,8 +393,31 @@ class Stage0DelayedRenderingTests(unittest.TestCase):
                       "still_owner", "owner_version"):
             self.assertIn(token, section, token)
             self.assertIn(token, sources, token)
-        self.assertIn("probe_version=0.2", section)
-        self.assertIn('"probe_version=0.2"', read("ClipboardProbe.cs"))
+        self.assertIn("probe_version=0.2` lub nowszą", section)
+        version = re.search(r'"probe_version=(\d+)\.(\d+)"', read("ClipboardProbe.cs"))
+        self.assertIsNotNone(version)
+        self.assertGreaterEqual((int(version.group(1)), int(version.group(2))), (0, 2))
+
+    def test_probe_closes_its_log_when_the_session_ends(self):
+        # S9 (06.12.2026): on sign-out the process ended after WM_ENDSESSION,
+        # before Main wrote probe_stop.
+        probe = strip_comments_and_strings(read("ClipboardProbe.cs"))
+        handler = probe[probe.index("case Native.WM_ENDSESSION:"):]
+        handler = handler[:handler.index("break;")]
+        self.assertIn("if (m.WParam != IntPtr.Zero)", handler)
+        self.assertIn("OnSessionEnding();", handler)
+        ending = method_body(read("ClipboardProbe.cs"), "private void OnSessionEnding()",
+                             "private void WriteSummary()")
+        self.assertLess(ending.index("WriteSummary();"),
+                        ending.index('log.Write("probe_stop", "reason=end_session");'))
+        self.assertIn("stopLogged = true;", ending)
+        self.assertNotIn("Native.", ending)
+        main = probe[probe.index("static int Main("):]
+        self.assertIn("if (!stopAlreadyLogged)", main)
+        raw = read("ClipboardProbe.cs")
+        self.assertEqual(raw.count('log.Write("probe_stop"'), 2)
+        self.assertEqual(raw.count('"probe_summary"'), 1)
+        self.assertIn('"probe_version=0.3"', raw)
 
 
 if __name__ == "__main__":
