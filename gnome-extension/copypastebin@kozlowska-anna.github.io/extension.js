@@ -48,6 +48,34 @@ const EDITOR_SHORTCUT_KEY = 'open-editor';
 const EDITOR_SHORTCUT_LABELS = new Map([
     ['<Super><Shift>e', 'Super+Shift+E'],
 ]);
+// GNOME settings that can already own the same key combination. Only these
+// keyboard-shortcut settings are read; never the clipboard.
+const SHORTCUT_CONFLICT_SCHEMAS = [
+    'org.gnome.desktop.wm.keybindings',
+    'org.gnome.shell.keybindings',
+    'org.gnome.mutter.keybindings',
+    'org.gnome.mutter.wayland.keybindings',
+    'org.gnome.settings-daemon.plugins.media-keys',
+];
+const CUSTOM_KEYBINDINGS_SCHEMA = 'org.gnome.settings-daemon.plugins.media-keys';
+const CUSTOM_KEYBINDINGS_KEY = 'custom-keybindings';
+const CUSTOM_KEYBINDING_SCHEMA =
+    'org.gnome.settings-daemon.plugins.media-keys.custom-keybinding';
+const CUSTOM_KEYBINDING_PATH =
+    /^\/org\/gnome\/settings-daemon\/plugins\/media-keys\/custom-keybindings\/[A-Za-z0-9_-]{1,64}\/$/;
+const MAX_CUSTOM_KEYBINDINGS = 256;
+const ACCELERATOR_MODIFIER_ALIASES = new Map([
+    ['primary', 'control'],
+    ['ctrl', 'control'],
+    ['control', 'control'],
+    ['shift', 'shift'],
+    ['alt', 'alt'],
+    ['mod1', 'alt'],
+    ['super', 'super'],
+    ['mod4', 'super'],
+    ['meta', 'meta'],
+    ['hyper', 'hyper'],
+]);
 const CATEGORY_LABELS = new Map([
     ['EMAIL', 'email address'],
     ['PHONE', 'phone number'],
@@ -2166,6 +2194,137 @@ class CopyPasteBinIndicator extends PanelMenu.Button {
     }
 });
 
+/**
+ * Canonical form of a GTK-style accelerator such as '<Shift><Super>E':
+ * known modifier aliases merged, modifiers sorted, key lower-cased.
+ * Anything else (empty, malformed, not a string) yields null.
+ */
+function normalizeAccelerator(value) {
+    if (typeof value !== 'string')
+        return null;
+    const match = /^((?:<[A-Za-z0-9_]+>)*)([^<>\s]+)$/.exec(value.trim());
+    if (match === null)
+        return null;
+    const modifiers = new Set();
+    for (const [, name] of match[1].matchAll(/<([A-Za-z0-9_]+)>/g)) {
+        const lower = name.toLowerCase();
+        modifiers.add(ACCELERATOR_MODIFIER_ALIASES.get(lower) ?? lower);
+    }
+    const sorted = [...modifiers].sort().map(modifier => `<${modifier}>`);
+    return sorted.join('') + match[2].toLowerCase();
+}
+
+/**
+ * Watches GNOME keyboard-shortcut settings and reports whether a given
+ * accelerator is already assigned there. Mutter does not report such
+ * conflicts when an extension adds a keybinding, so the extension asks
+ * here before registering and re-checks whenever these settings change.
+ * Conflicts owned only by other extensions' own schemas are not visible.
+ */
+class ShortcutConflictMonitor {
+    constructor(onChange) {
+        this._onChange = onChange;
+        this._watched = [];
+        this._customWatched = [];
+        this._customList = null;
+        this._customSchema = null;
+        this._idleId = 0;
+    }
+
+    start() {
+        const source = Gio.SettingsSchemaSource.get_default();
+        if (source === null)
+            return;
+        this._customSchema = source.lookup(CUSTOM_KEYBINDING_SCHEMA, true);
+        for (const id of SHORTCUT_CONFLICT_SCHEMAS) {
+            const schema = source.lookup(id, true);
+            if (schema === null)
+                continue;
+            const settings = new Gio.Settings({settings_schema: schema});
+            const signalId = settings.connect('changed', (_settings, key) => {
+                if (settings === this._customList && key === CUSTOM_KEYBINDINGS_KEY)
+                    this._watchCustomKeybindings();
+                this._scheduleChange();
+            });
+            this._watched.push({settings, schema, signalId});
+            if (id === CUSTOM_KEYBINDINGS_SCHEMA && schema.has_key(CUSTOM_KEYBINDINGS_KEY))
+                this._customList = settings;
+        }
+        this._watchCustomKeybindings();
+    }
+
+    _watchCustomKeybindings() {
+        this._disconnectCustomKeybindings();
+        if (this._customList === null || this._customSchema === null)
+            return;
+        const paths = this._customList.get_strv(CUSTOM_KEYBINDINGS_KEY)
+            .filter(path => CUSTOM_KEYBINDING_PATH.test(path))
+            .slice(0, MAX_CUSTOM_KEYBINDINGS);
+        for (const path of paths) {
+            const settings = new Gio.Settings({
+                settings_schema: this._customSchema,
+                path,
+            });
+            const signalId = settings.connect('changed', () => this._scheduleChange());
+            this._customWatched.push({settings, signalId});
+        }
+    }
+
+    _disconnectCustomKeybindings() {
+        for (const {settings, signalId} of this._customWatched)
+            settings.disconnect(signalId);
+        this._customWatched = [];
+    }
+
+    _scheduleChange() {
+        if (this._idleId !== 0)
+            return;
+        this._idleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._idleId = 0;
+            this._onChange();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    isTaken(accelerator) {
+        const wanted = normalizeAccelerator(accelerator);
+        if (wanted === null)
+            return false;
+        for (const {settings, schema} of this._watched) {
+            for (const key of schema.list_keys()) {
+                const value = settings.get_value(key);
+                const type = value.get_type_string();
+                let candidates = [];
+                if (type === 'as')
+                    candidates = value.deepUnpack();
+                else if (type === 's')
+                    candidates = [value.deepUnpack()];
+                if (candidates.some(candidate => normalizeAccelerator(candidate) === wanted))
+                    return true;
+            }
+        }
+        for (const {settings} of this._customWatched) {
+            if (normalizeAccelerator(settings.get_string('binding')) === wanted)
+                return true;
+        }
+        return false;
+    }
+
+    destroy() {
+        if (this._idleId !== 0) {
+            GLib.source_remove(this._idleId);
+            this._idleId = 0;
+        }
+        this._disconnectCustomKeybindings();
+        for (const {settings, signalId} of this._watched)
+            settings.disconnect(signalId);
+        this._watched = [];
+        this._customList = null;
+        this._customSchema = null;
+        this._onChange = () => {};
+    }
+}
+
 export default class CopyPasteBinExtension extends Extension {
     enable() {
         this._lifecycleGeneration = (this._lifecycleGeneration ?? 0) + 1;
@@ -2182,6 +2341,17 @@ export default class CopyPasteBinExtension extends Extension {
         this._shortcutRegistered = false;
         this._shortcutLabel = null;
         this._shortcutActive = false;
+        this._shortcutConflict = false;
+        const conflicts = new ShortcutConflictMonitor(
+            () => this._onShortcutEnvironmentChanged()
+        );
+        try {
+            conflicts.start();
+            this._shortcutConflicts = conflicts;
+        } catch (_error) {
+            conflicts.destroy();
+            this._shortcutConflicts = null;
+        }
         this._paths = {
             entryPoint: null,
             editorPath: GLib.build_filenamev([this.path, 'editor.js']),
@@ -2313,7 +2483,16 @@ export default class CopyPasteBinExtension extends Extension {
             ? null
             : EDITOR_SHORTCUT_LABELS.get(shortcut);
         this._shortcutActive = false;
+        this._shortcutConflict = false;
         if (shortcut === null || !this._backendCompatible) {
+            this._syncEditorShortcutLabel();
+            return;
+        }
+        // Another GNOME shortcut already owns the combination: do not
+        // register, report the shortcut as unavailable and wait for the
+        // conflict monitor to call back once the settings change.
+        this._shortcutConflict = this._isShortcutTaken(shortcut);
+        if (this._shortcutConflict) {
             this._syncEditorShortcutLabel();
             return;
         }
@@ -2342,6 +2521,26 @@ export default class CopyPasteBinExtension extends Extension {
             this._shortcutRegistered = false;
         }
         this._syncEditorShortcutLabel();
+    }
+
+    _isShortcutTaken(shortcut) {
+        try {
+            return this._shortcutConflicts?.isTaken(shortcut) ?? false;
+        } catch (_error) {
+            return false;
+        }
+    }
+
+    _onShortcutEnvironmentChanged() {
+        const shortcut = this._configuredEditorShortcut();
+        if (shortcut === null || !this._backendCompatible)
+            return;
+        const conflict = this._isShortcutTaken(shortcut);
+        // Re-register when the conflict appeared or disappeared, or when an
+        // earlier registration did not take effect.
+        if (conflict !== this._shortcutConflict ||
+            (!conflict && !this._shortcutRegistered))
+            this._configureEditorShortcut();
     }
 
     _removeEditorShortcut() {
@@ -2378,6 +2577,9 @@ export default class CopyPasteBinExtension extends Extension {
             status => this._replaceIndicator(status)
         );
         Main.panel.addToStatusArea(this.uuid, this._indicator);
+        // Every new menu (first start, language switch, re-enable) must show
+        // the current shortcut state, not the default label.
+        this._syncEditorShortcutLabel();
     }
 
     _replaceIndicator(languageStatus) {
@@ -2396,12 +2598,15 @@ export default class CopyPasteBinExtension extends Extension {
     disable() {
         this._lifecycleGeneration = (this._lifecycleGeneration ?? 0) + 1;
         this._removeEditorShortcut();
+        this._shortcutConflicts?.destroy();
+        this._shortcutConflicts = null;
         if (this._shortcutChangedId !== 0)
             this._settings?.disconnect(this._shortcutChangedId);
         this._shortcutChangedId = 0;
         this._settings = null;
         this._shortcutLabel = null;
         this._shortcutActive = false;
+        this._shortcutConflict = false;
         this._backendProbe?.destroy();
         this._backendProbe = null;
         this._backendCompatible = false;
