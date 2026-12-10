@@ -408,23 +408,129 @@ class GnomeExtensionTests(unittest.TestCase):
         self.assertIn("transfer_async", source)
         self.assertNotIn("set_owner", source)
 
-    def test_safe_paste_and_keyboard_hooks_are_absent(self):
+    def test_editor_shortcut_is_explicit_bounded_and_cleaned_up(self):
         source = (EXTENSION / "extension.js").read_text(encoding="utf-8")
         editor = (EXTENSION / "editor.js").read_text(encoding="utf-8")
         metadata = json.loads((EXTENSION / "metadata.json").read_text(encoding="utf-8"))
         catalog = (EXTENSION / "i18n.js").read_text(encoding="utf-8")
-        self.assertNotIn("settings-schema", metadata)
-        self.assertFalse((
+        prefs = (EXTENSION / "prefs.js").read_text(encoding="utf-8")
+        schema = (
             EXTENSION / "schemas" /
             "org.gnome.shell.extensions.copypastebin.gschema.xml"
-        ).exists())
+        )
+        self.assertEqual(
+            "org.gnome.shell.extensions.copypastebin",
+            metadata["settings-schema"],
+        )
+        self.assertTrue(schema.is_file())
+        schema_source = schema.read_text(encoding="utf-8")
+        self.assertIn('<key name="open-editor" type="as">', schema_source)
+        self.assertIn("<default>[]</default>", schema_source)
+        self.assertIn("['<Super><Shift>e']", prefs)
+        self.assertNotIn("['<Super><Shift>r']", prefs)
+        self.assertIn("settings.set_strv(EDITOR_SHORTCUT_KEY, selected)", prefs)
         self.assertIn("Edit / anonymize clipboard", source)
+        self.assertIn("Meta.KeyBindingFlags.IGNORE_AUTOREPEAT", source)
+        self.assertIn("Shell.ActionMode.NORMAL", source)
+        self.assertIn("action !== Meta.KeyBindingAction.NONE", source)
+        self.assertIn("Main.wm.removeKeybinding(EDITOR_SHORTCUT_KEY)", source)
+        self.assertIn("this._settings?.disconnect(this._shortcutChangedId)", source)
+        self.assertIn("() => this._indicator?.openEditor()", source)
+        self.assertIn("openEditor() {\n        this._openEditor();", source)
+        self.assertIn("shortcut unavailable", source + catalog)
         self.assertIn("this._suggestRedaction()", editor)
+
+        # Regression (LIVE 1.3.0-1~test1, case B): every newly created menu,
+        # including after re-enable or a language switch, gets the current
+        # shortcut state instead of the default label.
+        create = source[source.index("    _createIndicator(languageStatus) {"):
+                        source.index("    _replaceIndicator(languageStatus) {")]
+        self.assertIn("this._syncEditorShortcutLabel();", create)
+        self.assertLess(
+            create.index("Main.panel.addToStatusArea(this.uuid, this._indicator);"),
+            create.index("this._syncEditorShortcutLabel();"),
+        )
+
+        # Regression (case A): a combination already owned by another GNOME
+        # shortcut is reported as unavailable, is not registered, and is
+        # re-checked when keyboard-shortcut settings change.
+        configure = source[source.index("    _configureEditorShortcut() {"):
+                           source.index("    _isShortcutTaken(shortcut) {")]
+        self.assertIn("this._shortcutConflict = this._isShortcutTaken(shortcut);", configure)
+        self.assertLess(
+            configure.index("this._shortcutConflict = this._isShortcutTaken(shortcut);"),
+            configure.index("global.display.add_keybinding("),
+        )
+        conflict_branch = configure[
+            configure.index("if (this._shortcutConflict) {"):
+            configure.index("let actionAdded = false;")
+        ]
+        self.assertIn("this._syncEditorShortcutLabel();", conflict_branch)
+        self.assertIn("return;", conflict_branch)
+        self.assertNotIn("this._shortcutActive = true", conflict_branch)
+
+        changed = source[source.index("    _onShortcutEnvironmentChanged() {"):
+                         source.index("    _removeEditorShortcut() {")]
+        self.assertIn("conflict !== this._shortcutConflict", changed)
+        self.assertIn("!conflict && !this._shortcutRegistered", changed)
+        self.assertIn("this._configureEditorShortcut();", changed)
+
+        # Regression (LIVE 1.3.0-1~test1+local1, case B3): when the other
+        # shortcut is removed, its owner releases the grab a moment later and
+        # Mutter drops the binding indexed under that combination. Register
+        # only after a delay, never in the same change notification.
+        released = changed[changed.index("if (this._shortcutConflict && !conflict) {"):
+                           changed.index("// Re-register")]
+        self.assertIn("this._scheduleShortcutRetry();", released)
+        self.assertIn("return;", released)
+        self.assertNotIn("this._configureEditorShortcut();", released)
+        self.assertIn("const SHORTCUT_RELEASE_DELAY_MS = 1000;", source)
+        retry = source[source.index("    _scheduleShortcutRetry() {"):
+                       source.index("    _removeEditorShortcut() {")]
+        self.assertIn("GLib.timeout_add(", retry)
+        self.assertIn("SHORTCUT_RELEASE_DELAY_MS", retry)
+        self.assertIn("if (this._shortcutRetryId !== 0)", retry)
+        self.assertIn("this._configureEditorShortcut();", retry)
+        self.assertIn("GLib.source_remove(this._shortcutRetryId);", retry)
+        self.assertLess(
+            configure.index("this._cancelShortcutRetry();"),
+            configure.index("this._removeEditorShortcut();"),
+        )
+        self.assertIn("this._cancelShortcutRetry();",
+                      source[source.index("    disable() {"):])
+
+        monitor = source[source.index("class ShortcutConflictMonitor {"):
+                         source.index("export default class CopyPasteBinExtension")]
+        for schema_id in (
+            "org.gnome.desktop.wm.keybindings",
+            "org.gnome.shell.keybindings",
+            "org.gnome.mutter.keybindings",
+            "org.gnome.settings-daemon.plugins.media-keys",
+            "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding",
+        ):
+            with self.subTest(schema=schema_id):
+                self.assertIn(f"'{schema_id}'", source)
+        self.assertIn("source.lookup(id, true)", monitor)
+        self.assertIn("if (schema === null)", monitor)
+        self.assertIn(".slice(0, MAX_CUSTOM_KEYBINDINGS)", monitor)
+        self.assertIn("CUSTOM_KEYBINDING_PATH.test(path)", monitor)
+        self.assertIn("GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE", monitor)
+        self.assertIn("GLib.source_remove(this._idleId)", monitor)
+        self.assertIn("settings.disconnect(signalId)", monitor)
+        # The monitor only reads keyboard-shortcut settings, never writes them
+        # and never touches the clipboard.
+        for forbidden in ("set_strv", "set_string", "set_value", "reset(",
+                          "St.Clipboard", "get_text", "Meta.Selection"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, monitor)
+
+        disable = source[source.index("    disable() {"):]
+        self.assertIn("this._shortcutConflicts?.destroy();", disable)
+        self.assertIn("this._shortcutConflicts = null;", disable)
         for forbidden in (
             "Safe Paste", "safePaste", "safe-paste", "_safePaste",
             "--suggest-redaction", "SUGGEST_REDACTION",
-            "Main.wm.addKeybinding", "Main.wm.removeKeybinding",
-            "getSettings()", "Ctrl+V", "<Control>v", "grab_accelerator",
+            "Ctrl+V", "<Control>v", "grab_accelerator",
             "fake_key", "notify_keyval", "Clutter.Event", "xdotool", "ydotool",
         ):
             with self.subTest(forbidden=forbidden):
