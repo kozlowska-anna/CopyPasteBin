@@ -475,6 +475,30 @@ class GnomeExtensionTests(unittest.TestCase):
         self.assertIn("!conflict && !this._shortcutRegistered", changed)
         self.assertIn("this._configureEditorShortcut();", changed)
 
+        # Regression (LIVE 1.3.0-1~test1+local1, case B3): when the other
+        # shortcut is removed, its owner releases the grab a moment later and
+        # Mutter drops the binding indexed under that combination. Register
+        # only after a delay, never in the same change notification.
+        released = changed[changed.index("if (this._shortcutConflict && !conflict) {"):
+                           changed.index("// Re-register")]
+        self.assertIn("this._scheduleShortcutRetry();", released)
+        self.assertIn("return;", released)
+        self.assertNotIn("this._configureEditorShortcut();", released)
+        self.assertIn("const SHORTCUT_RELEASE_DELAY_MS = 1000;", source)
+        retry = source[source.index("    _scheduleShortcutRetry() {"):
+                       source.index("    _removeEditorShortcut() {")]
+        self.assertIn("GLib.timeout_add(", retry)
+        self.assertIn("SHORTCUT_RELEASE_DELAY_MS", retry)
+        self.assertIn("if (this._shortcutRetryId !== 0)", retry)
+        self.assertIn("this._configureEditorShortcut();", retry)
+        self.assertIn("GLib.source_remove(this._shortcutRetryId);", retry)
+        self.assertLess(
+            configure.index("this._cancelShortcutRetry();"),
+            configure.index("this._removeEditorShortcut();"),
+        )
+        self.assertIn("this._cancelShortcutRetry();",
+                      source[source.index("    disable() {"):])
+
         monitor = source[source.index("class ShortcutConflictMonitor {"):
                          source.index("export default class CopyPasteBinExtension")]
         for schema_id in (

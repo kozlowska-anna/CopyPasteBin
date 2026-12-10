@@ -64,6 +64,10 @@ const CUSTOM_KEYBINDING_SCHEMA =
 const CUSTOM_KEYBINDING_PATH =
     /^\/org\/gnome\/settings-daemon\/plugins\/media-keys\/custom-keybindings\/[A-Za-z0-9_-]{1,64}\/$/;
 const MAX_CUSTOM_KEYBINDINGS = 256;
+// After another GNOME shortcut gives up the combination, its owner releases
+// its grab a moment later. Mutter then drops whatever binding is indexed under
+// that combination and does not rebuild, so registering earlier is lost.
+const SHORTCUT_RELEASE_DELAY_MS = 1000;
 const ACCELERATOR_MODIFIER_ALIASES = new Map([
     ['primary', 'control'],
     ['ctrl', 'control'],
@@ -2342,6 +2346,7 @@ export default class CopyPasteBinExtension extends Extension {
         this._shortcutLabel = null;
         this._shortcutActive = false;
         this._shortcutConflict = false;
+        this._shortcutRetryId = 0;
         const conflicts = new ShortcutConflictMonitor(
             () => this._onShortcutEnvironmentChanged()
         );
@@ -2477,6 +2482,7 @@ export default class CopyPasteBinExtension extends Extension {
     }
 
     _configureEditorShortcut() {
+        this._cancelShortcutRetry();
         this._removeEditorShortcut();
         const shortcut = this._configuredEditorShortcut();
         this._shortcutLabel = shortcut === null
@@ -2536,11 +2542,38 @@ export default class CopyPasteBinExtension extends Extension {
         if (shortcut === null || !this._backendCompatible)
             return;
         const conflict = this._isShortcutTaken(shortcut);
+        if (this._shortcutConflict && !conflict) {
+            // The other shortcut is gone from the settings, but its grab may
+            // still be held: register only after it has been released.
+            this._scheduleShortcutRetry();
+            return;
+        }
         // Re-register when the conflict appeared or disappeared, or when an
         // earlier registration did not take effect.
         if (conflict !== this._shortcutConflict ||
             (!conflict && !this._shortcutRegistered))
             this._configureEditorShortcut();
+    }
+
+    _scheduleShortcutRetry() {
+        if (this._shortcutRetryId !== 0)
+            return;
+        this._shortcutRetryId = GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT,
+            SHORTCUT_RELEASE_DELAY_MS,
+            () => {
+                this._shortcutRetryId = 0;
+                this._configureEditorShortcut();
+                return GLib.SOURCE_REMOVE;
+            }
+        );
+    }
+
+    _cancelShortcutRetry() {
+        if (this._shortcutRetryId) {
+            GLib.source_remove(this._shortcutRetryId);
+            this._shortcutRetryId = 0;
+        }
     }
 
     _removeEditorShortcut() {
@@ -2597,6 +2630,7 @@ export default class CopyPasteBinExtension extends Extension {
 
     disable() {
         this._lifecycleGeneration = (this._lifecycleGeneration ?? 0) + 1;
+        this._cancelShortcutRetry();
         this._removeEditorShortcut();
         this._shortcutConflicts?.destroy();
         this._shortcutConflicts = null;
