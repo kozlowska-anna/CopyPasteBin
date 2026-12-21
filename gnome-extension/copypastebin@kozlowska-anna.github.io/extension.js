@@ -18,7 +18,7 @@ import {BACKEND_PROTOCOL_VERSION, resolveBackendPath} from './backend-path.js';
 import {BridgeWorker} from './bridge-worker.js';
 import {detectExtensionChannelState} from './extension-channel.js';
 import {
-    ShortcutSettleGate,
+    EditorShortcutController,
     SHORTCUT_RELEASE_DELAY_MS,
     normalizeAccelerator,
 } from './shortcut-state.js';
@@ -2307,15 +2307,10 @@ export default class CopyPasteBinExtension extends Extension {
         this._backendCompatible = false;
         this._indicator = null;
         this._settings = this.getSettings();
-        this._shortcutChangedId = this._settings.connect(
-            `changed::${EDITOR_SHORTCUT_KEY}`,
-            () => this._configureEditorShortcut()
-        );
-        this._shortcutRegistered = false;
-        this._shortcutLabel = null;
-        this._shortcutActive = false;
-        this._shortcutConflict = false;
-        this._shortcutGate = new ShortcutSettleGate({
+        // Registration decisions live in EditorShortcutController
+        // (shortcut-state.js); only the GNOME calls are injected here.
+        this._editorShortcut = new EditorShortcutController({
+            labels: EDITOR_SHORTCUT_LABELS,
             delayMs: SHORTCUT_RELEASE_DELAY_MS,
             schedule: (delayMs, callback) => GLib.timeout_add(
                 GLib.PRIORITY_DEFAULT,
@@ -2326,10 +2321,18 @@ export default class CopyPasteBinExtension extends Extension {
                 }
             ),
             cancel: sourceId => GLib.source_remove(sourceId),
-            onSettled: () => this._configureEditorShortcut(),
+            configured: () => this._configuredEditorShortcut(),
+            isTaken: accelerator => this._shortcutConflicts?.isTaken(accelerator) ?? false,
+            register: () => this._registerEditorShortcut(),
+            unregister: () => Main.wm.removeKeybinding(EDITOR_SHORTCUT_KEY),
+            onChanged: () => this._syncEditorShortcutLabel(),
         });
+        this._shortcutChangedId = this._settings.connect(
+            `changed::${EDITOR_SHORTCUT_KEY}`,
+            () => this._editorShortcut?.configure()
+        );
         const conflicts = new ShortcutConflictMonitor(
-            () => this._onShortcutEnvironmentChanged()
+            () => this._editorShortcut?.environmentChanged()
         );
         try {
             conflicts.start();
@@ -2383,7 +2386,7 @@ export default class CopyPasteBinExtension extends Extension {
         this._indicator?.destroy();
         this._indicator = null;
         this._createIndicator({choice: 'system', effective: systemLanguage()});
-        this._configureEditorShortcut();
+        this._editorShortcut?.setAvailable(true);
     }
 
     _showBackendStatus(status, result = null) {
@@ -2462,31 +2465,7 @@ export default class CopyPasteBinExtension extends Extension {
         return shortcuts[0];
     }
 
-    _configureEditorShortcut() {
-        this._removeEditorShortcut();
-        const shortcut = this._configuredEditorShortcut();
-        this._shortcutLabel = shortcut === null
-            ? null
-            : EDITOR_SHORTCUT_LABELS.get(shortcut);
-        this._shortcutActive = false;
-        this._shortcutConflict = false;
-        if (shortcut === null || !this._backendCompatible) {
-            this._syncEditorShortcutLabel();
-            return;
-        }
-        // Register only when no other GNOME shortcut owns the combination and
-        // none has released it within the last SHORTCUT_RELEASE_DELAY_MS.
-        // Otherwise report the shortcut as unavailable; the conflict monitor
-        // or the gate's timer calls back here once the situation changes.
-        const state = this._shortcutGate?.evaluate(
-            this._isShortcutTaken(shortcut)
-        ) ?? 'conflict';
-        this._shortcutConflict = state !== 'ready';
-        if (this._shortcutConflict) {
-            this._syncEditorShortcutLabel();
-            return;
-        }
-
+    _registerEditorShortcut() {
         let actionAdded = false;
         try {
             const action = global.display.add_keybinding(
@@ -2495,57 +2474,27 @@ export default class CopyPasteBinExtension extends Extension {
                 Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
                 () => this._indicator?.openEditor()
             );
-            if (action !== Meta.KeyBindingAction.NONE) {
-                actionAdded = true;
-                Main.wm.setCustomKeybindingHandler(
-                    EDITOR_SHORTCUT_KEY,
-                    Shell.ActionMode.NORMAL,
-                    () => this._indicator?.openEditor()
-                );
-                this._shortcutRegistered = true;
-                this._shortcutActive = true;
-            }
+            if (action === Meta.KeyBindingAction.NONE)
+                return false;
+            actionAdded = true;
+            Main.wm.setCustomKeybindingHandler(
+                EDITOR_SHORTCUT_KEY,
+                Shell.ActionMode.NORMAL,
+                () => this._indicator?.openEditor()
+            );
+            return true;
         } catch (_error) {
             if (actionAdded)
                 global.display.remove_keybinding(EDITOR_SHORTCUT_KEY);
-            this._shortcutRegistered = false;
-        }
-        this._syncEditorShortcutLabel();
-    }
-
-    _isShortcutTaken(shortcut) {
-        try {
-            return this._shortcutConflicts?.isTaken(shortcut) ?? false;
-        } catch (_error) {
             return false;
         }
-    }
-
-    _onShortcutEnvironmentChanged() {
-        const shortcut = this._configuredEditorShortcut();
-        if (shortcut === null || !this._backendCompatible)
-            return;
-        // Nothing to do while the shortcut is registered and still free.
-        if (this._shortcutRegistered && !this._shortcutConflict &&
-            !this._isShortcutTaken(shortcut))
-            return;
-        // Conflict appeared, persists, or disappeared (the gate then restarts
-        // its wait), or an earlier registration did not take effect.
-        this._configureEditorShortcut();
-    }
-
-    _removeEditorShortcut() {
-        if (!this._shortcutRegistered)
-            return;
-        Main.wm.removeKeybinding(EDITOR_SHORTCUT_KEY);
-        this._shortcutRegistered = false;
     }
 
     _syncEditorShortcutLabel() {
         if (this._indicator instanceof CopyPasteBinIndicator)
             this._indicator.setEditorShortcutState(
-                this._shortcutLabel,
-                this._shortcutActive
+                this._editorShortcut?.label ?? null,
+                this._editorShortcut?.active ?? false
             );
     }
 
@@ -2588,18 +2537,15 @@ export default class CopyPasteBinExtension extends Extension {
 
     disable() {
         this._lifecycleGeneration = (this._lifecycleGeneration ?? 0) + 1;
-        this._shortcutGate?.destroy();
-        this._shortcutGate = null;
-        this._removeEditorShortcut();
+        // Cancels pending waits and removes the binding if it was added.
+        this._editorShortcut?.destroy();
+        this._editorShortcut = null;
         this._shortcutConflicts?.destroy();
         this._shortcutConflicts = null;
         if (this._shortcutChangedId !== 0)
             this._settings?.disconnect(this._shortcutChangedId);
         this._shortcutChangedId = 0;
         this._settings = null;
-        this._shortcutLabel = null;
-        this._shortcutActive = false;
-        this._shortcutConflict = false;
         this._backendProbe?.destroy();
         this._backendProbe = null;
         this._backendCompatible = false;

@@ -1,5 +1,5 @@
-// Pure editor-shortcut state helpers. No GNOME imports, so the logic can be
-// executed by tests with a controlled clock.
+// Pure editor-shortcut state logic. No GNOME imports: extension.js injects
+// the GNOME calls, and tests execute this same code with a controlled clock.
 
 // After another GNOME shortcut gives up the combination, its owner releases
 // its grab a moment later. Mutter then drops whatever binding is indexed under
@@ -42,19 +42,18 @@ export function normalizeAccelerator(value) {
 }
 
 /**
- * Decides when the editor shortcut may be registered after a conflict.
+ * Availability of one key combination, observed independently of whether
+ * the user has enabled the shortcut.
  *
- * evaluate(conflict) returns:
- *   'conflict' - another shortcut owns the combination now;
- *   'settling' - the conflict disappeared, but less than delayMs ago;
- *   'ready'    - no conflict, and none seen since the last quiet period.
+ * state:
+ *   'conflict' - another GNOME shortcut owns the combination now;
+ *   'settling' - the conflict ended less than delayMs ago;
+ *   'ready'    - free, and no conflict ended within the last delayMs.
  *
- * Every evaluation that sees a conflict cancels the pending wait. Every
- * evaluation without a conflict while settling restarts it, so the delay is
- * always counted from the last observed change. The settling state survives
- * the shortcut being switched off and on again in preferences; only a full
- * quiet period ends it. When the wait ends, onSettled() is called and the
- * caller evaluates again with fresh conflict data.
+ * Only a real transition from conflict to free starts the wait. A conflict
+ * cancels it; observations that merely confirm the current state (unrelated
+ * settings changes) neither start, restart nor shorten it. When the wait
+ * ends, onSettled() is called.
  */
 export class ShortcutSettleGate {
     constructor({delayMs = SHORTCUT_RELEASE_DELAY_MS, schedule, cancel, onSettled}) {
@@ -62,34 +61,33 @@ export class ShortcutSettleGate {
         this._schedule = schedule;
         this._cancel = cancel;
         this._onSettled = onSettled;
-        this._settling = false;
+        this._state = 'ready';
         this._timerId = 0;
         this._destroyed = false;
     }
 
-    get settling() {
-        return this._settling;
+    get state() {
+        return this._state;
     }
 
-    evaluate(conflict) {
+    observe(conflict) {
         if (this._destroyed)
-            return conflict ? 'conflict' : 'ready';
+            return;
         if (conflict) {
             this._cancelTimer();
-            this._settling = true;
-            return 'conflict';
+            this._state = 'conflict';
+            return;
         }
-        if (!this._settling)
-            return 'ready';
-        this._cancelTimer();
+        if (this._state !== 'conflict')
+            return;
+        this._state = 'settling';
         this._timerId = this._schedule(this._delayMs, () => {
             this._timerId = 0;
-            if (this._destroyed)
+            if (this._destroyed || this._state !== 'settling')
                 return;
-            this._settling = false;
+            this._state = 'ready';
             this._onSettled();
         });
-        return 'settling';
     }
 
     _cancelTimer() {
@@ -99,10 +97,155 @@ export class ShortcutSettleGate {
         }
     }
 
+    get pending() {
+        return this._timerId !== 0;
+    }
+
     destroy() {
         this._cancelTimer();
         this._destroyed = true;
-        this._settling = false;
         this._onSettled = () => {};
+    }
+}
+
+/**
+ * Decides whether the editor shortcut is registered and what the menu shows.
+ *
+ * Every offered combination has its own ShortcutSettleGate, observed on every
+ * configuration or environment change even while the shortcut is switched
+ * off, so a conflict that comes and goes meanwhile is not forgotten.
+ *
+ * Injected functions:
+ *   configured()        -> offered accelerator chosen by the user, or null;
+ *   isTaken(accel)      -> another GNOME shortcut owns accel;
+ *   register(accel)     -> true when the binding was really added;
+ *   unregister()        -> removes the binding added by register();
+ *   onChanged()         -> label/active changed (menu refresh);
+ *   schedule(ms, cb), cancel(id) -> one-shot timer.
+ */
+export class EditorShortcutController {
+    constructor({
+        labels,
+        delayMs = SHORTCUT_RELEASE_DELAY_MS,
+        schedule,
+        cancel,
+        configured,
+        isTaken,
+        register,
+        unregister,
+        onChanged,
+    }) {
+        this._labels = labels;
+        this._configured = configured;
+        this._isTaken = isTaken;
+        this._register = register;
+        this._unregister = unregister;
+        this._onChanged = onChanged;
+        this._available = false;
+        this._registered = false;
+        this._label = null;
+        this._active = false;
+        this._destroyed = false;
+        this._gates = new Map();
+        for (const accelerator of labels.keys()) {
+            this._gates.set(accelerator, new ShortcutSettleGate({
+                delayMs,
+                schedule,
+                cancel,
+                onSettled: () => {
+                    if (this._configured() === accelerator)
+                        this.configure();
+                },
+            }));
+        }
+    }
+
+    get label() {
+        return this._label;
+    }
+
+    get active() {
+        return this._active;
+    }
+
+    get registered() {
+        return this._registered;
+    }
+
+    gateState(accelerator) {
+        return this._gates.get(accelerator)?.state ?? null;
+    }
+
+    // The backend became compatible: registration is allowed from now on.
+    setAvailable(available) {
+        this._available = available;
+        this.configure();
+    }
+
+    _observe() {
+        for (const [accelerator, gate] of this._gates) {
+            let taken;
+            try {
+                taken = this._isTaken(accelerator) === true;
+            } catch (_error) {
+                taken = false;
+            }
+            gate.observe(taken);
+        }
+    }
+
+    _drop() {
+        if (!this._registered)
+            return;
+        this._registered = false;
+        this._unregister();
+    }
+
+    // A preference change, a settled wait, or a failed earlier registration.
+    configure() {
+        if (this._destroyed)
+            return;
+        this._observe();
+        this._drop();
+        const accelerator = this._configured();
+        const known = accelerator !== null && this._labels.has(accelerator);
+        this._label = known ? this._labels.get(accelerator) : null;
+        this._active = false;
+        if (known && this._available &&
+            this._gates.get(accelerator).state === 'ready') {
+            this._registered = this._register(accelerator) === true;
+            this._active = this._registered;
+        }
+        this._onChanged();
+    }
+
+    // GNOME keyboard-shortcut settings changed.
+    environmentChanged() {
+        if (this._destroyed)
+            return;
+        this._observe();
+        const accelerator = this._configured();
+        if (accelerator === null || !this._labels.has(accelerator) || !this._available)
+            return;
+        const state = this._gates.get(accelerator).state;
+        // Registered and still free: keep the working binding untouched.
+        if (this._registered && state === 'ready')
+            return;
+        // Settling: the gate calls configure() when the wait ends.
+        if (state === 'settling')
+            return;
+        this.configure();
+    }
+
+    destroy() {
+        if (this._destroyed)
+            return;
+        this._destroyed = true;
+        for (const gate of this._gates.values())
+            gate.destroy();
+        this._gates.clear();
+        this._drop();
+        this._label = null;
+        this._active = false;
     }
 }

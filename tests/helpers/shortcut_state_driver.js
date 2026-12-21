@@ -1,13 +1,16 @@
-// Executes the editor-shortcut state machine with a manual clock.
-// Runs under GJS (`gjs -m`) and Node; prints one line per passed case and
-// throws on the first failure.
+// Executes the production editor-shortcut logic (shortcut-state.js) against
+// a simulated GNOME with a manual clock. Runs under GJS (`gjs -m`) and Node;
+// prints one line per passed case and throws on the first failure.
 import {
+    EditorShortcutController,
+    SHORTCUT_RELEASE_DELAY_MS,
     ShortcutSettleGate,
     normalizeAccelerator,
 } from '../../gnome-extension/copypastebin@kozlowska-anna.github.io/shortcut-state.js';
 
 const out = globalThis.print ?? (line => console.log(line));
-const DELAY = 1000;
+const DELAY = SHORTCUT_RELEASE_DELAY_MS;
+const ACCEL = '<Super><Shift>e';
 
 class ManualClock {
     constructor() {
@@ -32,7 +35,8 @@ class ManualClock {
         for (;;) {
             let next = null;
             for (const [id, timer] of this.timers) {
-                if (timer.at <= target && (next === null || timer.at < next[1].at))
+                if (timer.at <= target && (next === null || timer.at < next[1].at ||
+                    (timer.at === next[1].at && id < next[0])))
                     next = [id, timer];
             }
             if (next === null)
@@ -46,81 +50,110 @@ class ManualClock {
 }
 
 /**
- * Minimal model of the extension around the gate: an enabled/disabled
- * preference, the conflict seen in GNOME settings, and the moment the other
- * owner's grab is really released (releasedAt). A registration made before
- * releasedAt + grabReleaseLag is lost, as observed LIVE in Mutter.
+ * Simulated GNOME around the real controller, wired the way extension.js
+ * wires it:
+ * - the preference ('open-editor') calls controller.configure();
+ * - settings changes reach environmentChanged() through one coalesced idle
+ *   callback, like ShortcutConflictMonitor;
+ * - the other owner's grab is really released grabReleaseLag ms after its
+ *   setting disappears; a binding registered earlier is silently lost,
+ *   as observed LIVE in Mutter;
+ * - Mutter may refuse a registration (mutterRefuses).
  */
-class Harness {
-    constructor({grabReleaseLag = 300} = {}) {
+class World {
+    constructor({grabReleaseLag = 300, available = true, enabled = true} = {}) {
         this.clock = new ManualClock();
         this.grabReleaseLag = grabReleaseLag;
-        this.enabled = true;
+        this.enabled = enabled;
         this.conflict = false;
         this.releasedAt = -Infinity;
-        this.registeredAt = null;
+        this.bindingAddedAt = null;
         this.registrations = 0;
-        this.label = 'off';
-        this.gate = new ShortcutSettleGate({
+        this.unregistrations = 0;
+        this.mutterRefuses = false;
+        this.idleId = 0;
+        this.controller = new EditorShortcutController({
+            labels: new Map([[ACCEL, 'Super+Shift+E']]),
             delayMs: DELAY,
             schedule: (ms, cb) => this.clock.schedule(ms, cb),
             cancel: id => this.clock.cancel(id),
-            onSettled: () => this.configure(),
+            configured: () => (this.enabled ? ACCEL : null),
+            isTaken: accelerator => accelerator === ACCEL && this.conflict,
+            register: () => {
+                if (this.mutterRefuses)
+                    return false;
+                if (this.bindingAddedAt !== null)
+                    throw new Error('double registration');
+                this.bindingAddedAt = this.clock.now;
+                this.registrations++;
+                return true;
+            },
+            unregister: () => {
+                if (this.bindingAddedAt === null)
+                    throw new Error('unregister without binding');
+                this.bindingAddedAt = null;
+                this.unregistrations++;
+            },
+            onChanged: () => {},
         });
-        this.configure();
+        if (available)
+            this.controller.setAvailable(true);
     }
 
-    configure() {
-        this.registeredAt = null;
-        if (!this.enabled) {
-            this.label = 'off';
+    settingsChanged() {
+        if (this.idleId !== 0)
             return;
-        }
-        const state = this.gate.evaluate(this.conflict);
-        if (state !== 'ready') {
-            this.label = 'unavailable';
-            return;
-        }
-        this.registeredAt = this.clock.now;
-        this.registrations++;
-        this.label = 'active';
-    }
-
-    environmentChanged() {
-        if (!this.enabled)
-            return;
-        if (this.registeredAt !== null && !this.conflict)
-            return;
-        this.configure();
+        this.idleId = this.clock.schedule(0, () => {
+            this.idleId = 0;
+            this.controller.environmentChanged();
+        });
     }
 
     addConflict() {
         this.conflict = true;
-        this.environmentChanged();
+        this.settingsChanged();
+        this.clock.advance(0);
     }
 
     removeConflict() {
+        // Removing a shortcut that is not there releases no grab.
+        if (this.conflict)
+            this.releasedAt = this.clock.now + this.grabReleaseLag;
         this.conflict = false;
-        this.releasedAt = this.clock.now + this.grabReleaseLag;
-        this.environmentChanged();
+        this.settingsChanged();
+        this.clock.advance(0);
+    }
+
+    unrelatedSettingChange() {
+        this.settingsChanged();
+        this.clock.advance(0);
     }
 
     setEnabled(enabled) {
         this.enabled = enabled;
-        this.configure();
+        this.controller.configure();
     }
 
-    // The binding works only if it was registered after the other owner had
-    // really released the grab.
+    label() {
+        const c = this.controller;
+        if (c.label === null)
+            return 'off';
+        return c.active ? 'active' : 'unavailable';
+    }
+
+    // The key works only if the binding was added after the real release.
     works() {
-        return this.registeredAt !== null &&
-            this.registeredAt >= this.releasedAt;
+        return this.bindingAddedAt !== null && this.bindingAddedAt >= this.releasedAt;
     }
 
     assertConsistent(name) {
-        const active = this.label === 'active';
-        if (active !== this.works())
-            throw new Error(`${name}: label=${this.label} works=${this.works()} at ${this.clock.now}`);
+        const active = this.label() === 'active';
+        if (active !== this.works()) {
+            throw new Error(`${name}: label=${this.label()} works=${this.works()} ` +
+                `added=${this.bindingAddedAt} released=${this.releasedAt} now=${this.clock.now}`);
+        }
+        if (this.controller.registered !== (this.bindingAddedAt !== null))
+            throw new Error(`${name}: controller and Mutter disagree about the binding`);
     }
 }
 
@@ -131,129 +164,230 @@ function check(condition, message) {
 
 const cases = {
     'no conflict registers at once'() {
-        const h = new Harness();
-        check(h.label === 'active', 'expected active');
-        h.assertConsistent('start');
+        const w = new World();
+        check(w.label() === 'active', 'expected active');
+        w.assertConsistent('start');
+    },
+
+    'nothing is registered before the backend is available'() {
+        const w = new World({available: false});
+        check(w.registrations === 0, 'no registration');
+        w.controller.setAvailable(true);
+        check(w.label() === 'active', 'active once available');
     },
 
     'conflict reported unavailable and never registered'() {
-        const h = new Harness();
-        h.addConflict();
-        check(h.label === 'unavailable', 'expected unavailable');
-        h.clock.advance(5 * DELAY);
-        check(h.label === 'unavailable', 'still unavailable while conflict lasts');
-        h.assertConsistent('conflict');
+        const w = new World();
+        w.addConflict();
+        check(w.label() === 'unavailable', 'expected unavailable');
+        w.clock.advance(5 * DELAY);
+        check(w.label() === 'unavailable', 'still unavailable while conflict lasts');
+        check(w.registrations === 1 && w.unregistrations === 1, 'binding dropped once');
+        w.assertConsistent('conflict');
     },
 
     'released conflict registers only after the delay'() {
-        const h = new Harness();
-        h.addConflict();
-        h.removeConflict();
-        check(h.label === 'unavailable', 'unavailable right after release');
-        h.clock.advance(DELAY - 1);
-        check(h.label === 'unavailable', 'unavailable before delay');
-        h.clock.advance(1);
-        check(h.label === 'active', 'active after delay');
-        h.assertConsistent('after delay');
+        const w = new World();
+        w.addConflict();
+        w.removeConflict();
+        check(w.label() === 'unavailable', 'unavailable right after release');
+        w.clock.advance(DELAY - 1);
+        check(w.label() === 'unavailable', 'unavailable before delay');
+        w.assertConsistent('before delay');
+        w.clock.advance(1);
+        check(w.label() === 'active', 'active after delay');
+        w.assertConsistent('after delay');
     },
 
     'conflict returning cancels the wait'() {
-        const h = new Harness();
-        h.addConflict();
-        h.removeConflict();
-        h.clock.advance(400);
-        h.addConflict();
-        h.clock.advance(5 * DELAY);
-        check(h.label === 'unavailable', 'returned conflict keeps it unavailable');
-        check(h.registrations === 1, 'no registration while conflict is back');
-        h.assertConsistent('returned');
+        const w = new World();
+        w.addConflict();
+        w.removeConflict();
+        w.clock.advance(400);
+        w.addConflict();
+        w.clock.advance(5 * DELAY);
+        check(w.label() === 'unavailable', 'returned conflict keeps it unavailable');
+        check(w.clock.timers.size === 0, 'no pending wait while conflict is back');
+        w.assertConsistent('returned');
     },
 
     'flapping conflict counts the delay from the last release'() {
-        const h = new Harness();
-        h.addConflict();
-        h.removeConflict();
-        h.clock.advance(900);
-        h.addConflict();
-        h.clock.advance(50);
-        h.removeConflict();
-        // The first wait would have ended at t=1000 (50 ms after the last
-        // release); the new one must end at t=950 + DELAY.
-        h.clock.advance(100);
-        check(h.label === 'unavailable', 'no registration 100 ms after last release');
-        h.assertConsistent('100 ms after last release');
-        h.clock.advance(DELAY - 100);
-        check(h.label === 'active', 'active a full delay after last release');
-        h.assertConsistent('full delay after last release');
+        const w = new World();
+        w.addConflict();
+        w.removeConflict();
+        w.clock.advance(900);
+        w.addConflict();
+        w.clock.advance(50);
+        w.removeConflict();
+        w.clock.advance(100);
+        check(w.label() === 'unavailable', 'no registration 100 ms after last release');
+        w.assertConsistent('100 ms after last release');
+        w.clock.advance(DELAY - 100);
+        check(w.label() === 'active', 'active a full delay after last release');
+        w.assertConsistent('full delay after last release');
     },
 
     'toggling the preference does not skip the wait'() {
-        const h = new Harness();
-        h.addConflict();
-        h.removeConflict();
-        h.clock.advance(100);
-        h.setEnabled(false);
-        check(h.label === 'off', 'off');
-        h.setEnabled(true);
-        check(h.label === 'unavailable', 're-enabling still waits');
-        h.assertConsistent('re-enabled during wait');
-        h.clock.advance(DELAY);
-        check(h.label === 'active', 'active after the wait');
-        h.assertConsistent('after wait');
+        const w = new World();
+        w.addConflict();
+        w.removeConflict();
+        w.clock.advance(100);
+        w.setEnabled(false);
+        check(w.label() === 'off', 'off');
+        w.setEnabled(true);
+        check(w.label() === 'unavailable', 're-enabling still waits');
+        w.assertConsistent('re-enabled during wait');
+        w.clock.advance(DELAY);
+        check(w.label() === 'active', 'active after the wait');
+        w.assertConsistent('after wait');
+    },
+
+    // Codex review of d98a920: conflict returns and disappears while the
+    // preference is off; the first wait must not register 60 ms after the
+    // last release.
+    'conflict flapping while the preference is off is still tracked'() {
+        const w = new World();
+        w.addConflict();
+        w.removeConflict();             // t=0, wait until 1000
+        w.clock.advance(100);
+        w.setEnabled(false);            // t=100
+        w.clock.advance(800);
+        w.addConflict();                // t=900
+        w.clock.advance(50);
+        w.removeConflict();             // t=950, real release at 1250
+        w.clock.advance(60);
+        w.setEnabled(true);             // t=1010
+        check(w.label() === 'unavailable', 'still waiting after re-enable');
+        w.assertConsistent('re-enabled 60 ms after last release');
+        w.clock.advance(DELAY);
+        check(w.label() === 'active', 'active a full delay after the last release');
+        w.assertConsistent('after the full delay');
+    },
+
+    'conflict arising and ending entirely while off is waited for'() {
+        const w = new World({enabled: false});
+        w.addConflict();
+        w.clock.advance(200);
+        w.removeConflict();
+        w.clock.advance(100);
+        w.setEnabled(true);
+        check(w.label() === 'unavailable', 'waits although the conflict ended while off');
+        w.clock.advance(DELAY);
+        check(w.label() === 'active', 'active after the wait');
+        w.assertConsistent('after wait');
     },
 
     'preference off across the whole wait then on registers at once'() {
-        const h = new Harness();
-        h.addConflict();
-        h.removeConflict();
-        h.setEnabled(false);
-        h.clock.advance(2 * DELAY);
-        h.setEnabled(true);
-        check(h.label === 'active', 'quiet period passed while off');
-        h.assertConsistent('on after quiet period');
+        const w = new World();
+        w.addConflict();
+        w.removeConflict();
+        w.setEnabled(false);
+        w.clock.advance(2 * DELAY);
+        check(w.registrations === 1, 'no registration while off');
+        w.setEnabled(true);
+        check(w.label() === 'active', 'quiet period passed while off');
+        w.assertConsistent('on after quiet period');
     },
 
-    'unrelated settings change during wait restarts it, never shortens it'() {
-        const h = new Harness();
-        h.addConflict();
-        h.removeConflict();
-        h.clock.advance(800);
-        h.environmentChanged();
-        h.clock.advance(300);
-        check(h.label === 'unavailable', 'restarted wait not finished');
-        h.clock.advance(DELAY);
-        check(h.label === 'active', 'active after restarted wait');
-        h.assertConsistent('restarted');
-    },
-
-    'destroy cancels the pending wait'() {
-        const h = new Harness();
-        h.addConflict();
-        h.removeConflict();
-        h.gate.destroy();
-        check(h.clock.timers.size === 0, 'no timer left after destroy');
-        const before = h.registrations;
-        h.clock.advance(5 * DELAY);
-        check(h.registrations === before, 'no registration after destroy');
-    },
-
-    'conflict appearing while registered unregisters'() {
-        const h = new Harness();
-        h.addConflict();
-        check(h.registeredAt === null, 'binding removed');
-        check(h.label === 'unavailable', 'unavailable');
-    },
-
-    'at most one pending timer'() {
-        const h = new Harness();
-        h.addConflict();
-        for (let i = 0; i < 20; i++) {
-            h.removeConflict();
-            h.clock.advance(10);
-            if (i % 3 === 0)
-                h.setEnabled(i % 2 === 0);
-            check(h.clock.timers.size <= 1, `timers=${h.clock.timers.size}`);
+    // Codex review of d98a920: unrelated settings changes must neither
+    // restart nor shorten the wait.
+    'unrelated settings changes do not postpone registration'() {
+        const w = new World();
+        w.addConflict();
+        w.removeConflict();
+        for (let i = 0; i < 100; i++) {
+            w.clock.advance(DELAY * 0.8);
+            w.unrelatedSettingChange();
+            if (w.clock.now >= DELAY)
+                check(w.label() === 'active', `active at ${w.clock.now} ms`);
+            w.assertConsistent(`unrelated change ${i}`);
         }
+        check(w.registrations === 2, 'registered once after the conflict, kept afterwards');
+    },
+
+    'unrelated settings change never shortens the wait'() {
+        const w = new World();
+        w.addConflict();
+        w.removeConflict();
+        w.clock.advance(10);
+        w.unrelatedSettingChange();
+        w.clock.advance(DELAY - 20);
+        check(w.label() === 'unavailable', 'still waiting');
+        w.clock.advance(10);
+        check(w.label() === 'active', 'active exactly after the delay');
+    },
+
+    'refused registration is shown unavailable and retried on the next change'() {
+        const w = new World({available: false});
+        w.mutterRefuses = true;
+        w.controller.setAvailable(true);
+        check(w.label() === 'unavailable', 'refused registration is not active');
+        w.assertConsistent('refused');
+        w.mutterRefuses = false;
+        w.unrelatedSettingChange();
+        check(w.label() === 'active', 'retried after a settings change');
+        w.assertConsistent('retried');
+    },
+
+    'destroy cancels waits and removes the binding'() {
+        const w = new World();
+        w.controller.destroy();
+        check(w.bindingAddedAt === null, 'binding removed on destroy');
+        const v = new World();
+        v.addConflict();
+        v.removeConflict();
+        v.controller.destroy();
+        check(v.clock.timers.size === 0, 'no timer left after destroy');
+        const before = v.registrations;
+        v.clock.advance(5 * DELAY);
+        v.controller.configure();
+        v.controller.environmentChanged();
+        check(v.registrations === before, 'no registration after destroy');
+    },
+
+    'at most one pending wait under any sequence'() {
+        const w = new World();
+        let seed = 7;
+        const random = () => {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            return seed / 2147483648;
+        };
+        for (let i = 0; i < 2000; i++) {
+            const r = random();
+            if (r < 0.25)
+                w.addConflict();
+            else if (r < 0.5)
+                w.removeConflict();
+            else if (r < 0.6)
+                w.setEnabled(!w.enabled);
+            else if (r < 0.7)
+                w.unrelatedSettingChange();
+            w.clock.advance(Math.floor(random() * 700));
+            check(w.clock.timers.size <= 1, `timers=${w.clock.timers.size} at step ${i}`);
+            w.assertConsistent(`random step ${i}`);
+        }
+    },
+
+    'gate starts the wait only on a conflict-to-free transition'() {
+        const clock = new ManualClock();
+        let settled = 0;
+        const gate = new ShortcutSettleGate({
+            delayMs: DELAY,
+            schedule: (ms, cb) => clock.schedule(ms, cb),
+            cancel: id => clock.cancel(id),
+            onSettled: () => settled++,
+        });
+        gate.observe(false);
+        check(gate.state === 'ready' && !gate.pending, 'free stays ready');
+        gate.observe(true);
+        gate.observe(true);
+        check(gate.state === 'conflict' && !gate.pending, 'conflict without wait');
+        gate.observe(false);
+        check(gate.state === 'settling' && gate.pending, 'transition starts the wait');
+        clock.advance(500);
+        gate.observe(false);
+        clock.advance(500);
+        check(gate.state === 'ready' && settled === 1, 'confirmation did not restart');
     },
 
     'accelerator normalization'() {

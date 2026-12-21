@@ -32,12 +32,18 @@ class ShortcutStateMachineTests(unittest.TestCase):
         )
         self.assertEqual(0, completed.returncode, completed.stderr)
         lines = completed.stdout.strip().splitlines()
-        self.assertEqual("passed 12", lines[-1])
+        self.assertEqual("passed 17", lines[-1])
         for case in (
             "conflict returning cancels the wait",
             "flapping conflict counts the delay from the last release",
             "toggling the preference does not skip the wait",
-            "destroy cancels the pending wait",
+            "conflict flapping while the preference is off is still tracked",
+            "conflict arising and ending entirely while off is waited for",
+            "unrelated settings changes do not postpone registration",
+            "unrelated settings change never shortens the wait",
+            "refused registration is shown unavailable and retried on the next change",
+            "destroy cancels waits and removes the binding",
+            "at most one pending wait under any sequence",
             "accelerator normalization",
         ):
             with self.subTest(case=case):

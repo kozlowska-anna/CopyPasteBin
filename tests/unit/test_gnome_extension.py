@@ -432,7 +432,7 @@ class GnomeExtensionTests(unittest.TestCase):
         self.assertIn("Edit / anonymize clipboard", source)
         self.assertIn("Meta.KeyBindingFlags.IGNORE_AUTOREPEAT", source)
         self.assertIn("Shell.ActionMode.NORMAL", source)
-        self.assertIn("action !== Meta.KeyBindingAction.NONE", source)
+        self.assertIn("action === Meta.KeyBindingAction.NONE", source)
         self.assertIn("Main.wm.removeKeybinding(EDITOR_SHORTCUT_KEY)", source)
         self.assertIn("this._settings?.disconnect(this._shortcutChangedId)", source)
         self.assertIn("() => this._indicator?.openEditor()", source)
@@ -451,50 +451,56 @@ class GnomeExtensionTests(unittest.TestCase):
             create.index("this._syncEditorShortcutLabel();"),
         )
 
-        # Regression (cases A and B3): registration goes through the settle
-        # gate. Its behaviour (conflict, release delay counted from the last
-        # release, preference toggling, destroy) is executed in
-        # test_shortcut_state.py; here only the wiring is checked.
+        # Regression (cases A and B3, Codex reviews of 88a6f7d and d98a920):
+        # every registration decision is made by EditorShortcutController in
+        # shortcut-state.js. Its behaviour is executed in test_shortcut_state.py;
+        # here only the GNOME wiring is checked.
         self.assertIn("from './shortcut-state.js';", source)
-        self.assertNotIn("function normalizeAccelerator(", source)
-        self.assertNotIn("_scheduleShortcutRetry", source)
-        self.assertNotIn("_shortcutRetryId", source)
+        for removed in ("function normalizeAccelerator(", "_scheduleShortcutRetry",
+                        "_shortcutRetryId", "_shortcutGate", "_configureEditorShortcut",
+                        "_onShortcutEnvironmentChanged", "_shortcutRegistered"):
+            with self.subTest(removed=removed):
+                self.assertNotIn(removed, source)
         enable = source[source.index("    enable() {"):
                         source.index("    _finishBackendProbe(")]
-        self.assertIn("this._shortcutGate = new ShortcutSettleGate({", enable)
+        self.assertIn("this._editorShortcut = new EditorShortcutController({", enable)
+        self.assertIn("labels: EDITOR_SHORTCUT_LABELS,", enable)
         self.assertIn("delayMs: SHORTCUT_RELEASE_DELAY_MS,", enable)
         self.assertIn("cancel: sourceId => GLib.source_remove(sourceId),", enable)
-        self.assertIn("onSettled: () => this._configureEditorShortcut(),", enable)
+        self.assertIn("configured: () => this._configuredEditorShortcut(),", enable)
+        self.assertIn(
+            "isTaken: accelerator => this._shortcutConflicts?.isTaken(accelerator) ?? false,",
+            enable,
+        )
+        self.assertIn("register: () => this._registerEditorShortcut(),", enable)
+        self.assertIn("unregister: () => Main.wm.removeKeybinding(EDITOR_SHORTCUT_KEY),", enable)
+        self.assertIn("onChanged: () => this._syncEditorShortcutLabel(),", enable)
+        self.assertIn("() => this._editorShortcut?.configure()", enable)
+        self.assertIn("() => this._editorShortcut?.environmentChanged()", enable)
+        self.assertLess(enable.index("new EditorShortcutController({"),
+                        enable.index("new ShortcutConflictMonitor("))
+        finish = source[source.index("    _finishBackendProbe("):
+                        source.index("    _showBackendStatus(")]
+        self.assertIn("this._editorShortcut?.setAvailable(true);", finish)
 
-        configure = source[source.index("    _configureEditorShortcut() {"):
-                           source.index("    _isShortcutTaken(shortcut) {")]
-        evaluate = "const state = this._shortcutGate?.evaluate("
-        self.assertIn(evaluate, configure)
-        self.assertIn("this._isShortcutTaken(shortcut)", configure)
-        self.assertIn("this._shortcutConflict = state !== 'ready';", configure)
-        self.assertLess(configure.index("this._removeEditorShortcut();"),
-                        configure.index(evaluate))
-        self.assertLess(configure.index(evaluate),
-                        configure.index("global.display.add_keybinding("))
-        conflict_branch = configure[
-            configure.index("if (this._shortcutConflict) {"):
-            configure.index("let actionAdded = false;")
-        ]
-        self.assertIn("this._syncEditorShortcutLabel();", conflict_branch)
-        self.assertIn("return;", conflict_branch)
-        self.assertNotIn("this._shortcutActive = true", conflict_branch)
-
-        changed = source[source.index("    _onShortcutEnvironmentChanged() {"):
-                         source.index("    _removeEditorShortcut() {")]
-        self.assertIn("this._configureEditorShortcut();", changed)
-        self.assertIn("this._shortcutRegistered && !this._shortcutConflict", changed)
+        register = source[source.index("    _registerEditorShortcut() {"):
+                          source.index("    _syncEditorShortcutLabel() {")]
+        self.assertIn("return false;", register)
+        self.assertIn("return true;", register)
+        self.assertIn("global.display.remove_keybinding(EDITOR_SHORTCUT_KEY);", register)
+        sync = source[source.index("    _syncEditorShortcutLabel() {"):
+                      source.index("    _createIndicator(languageStatus) {")]
+        self.assertIn("this._editorShortcut?.label ?? null", sync)
+        self.assertIn("this._editorShortcut?.active ?? false", sync)
 
         disable = source[source.index("    disable() {"):]
-        self.assertLess(disable.index("this._shortcutGate?.destroy();"),
-                        disable.index("this._removeEditorShortcut();"))
+        self.assertIn("this._editorShortcut?.destroy();", disable)
+        self.assertLess(disable.index("this._editorShortcut?.destroy();"),
+                        disable.index("this._shortcutConflicts?.destroy();"))
 
         state_module = (EXTENSION / "shortcut-state.js").read_text(encoding="utf-8")
         self.assertIn("export const SHORTCUT_RELEASE_DELAY_MS = 1000;", state_module)
+        self.assertIn("export class EditorShortcutController {", state_module)
         self.assertNotIn("import ", state_module)
 
         monitor = source[source.index("class ShortcutConflictMonitor {"):
