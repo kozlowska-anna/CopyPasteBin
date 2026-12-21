@@ -17,6 +17,11 @@ import {BackendProbe} from './backend-probe.js';
 import {BACKEND_PROTOCOL_VERSION, resolveBackendPath} from './backend-path.js';
 import {BridgeWorker} from './bridge-worker.js';
 import {detectExtensionChannelState} from './extension-channel.js';
+import {
+    EditorShortcutController,
+    SHORTCUT_RELEASE_DELAY_MS,
+    normalizeAccelerator,
+} from './shortcut-state.js';
 import {translate} from './i18n.js';
 
 const ACTIVE = 'CopyPasteBin pause: ACTIVE\n';
@@ -44,6 +49,26 @@ const TEXT_MIMES = ['text/plain;charset=utf-8', 'text/plain'];
 const APPLICATION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const RISKS = new Set(['none', 'low', 'medium', 'high', 'critical']);
 const EDITOR_APPLICATION_ID = 'io.github.copypastebin.Editor';
+const EDITOR_SHORTCUT_KEY = 'open-editor';
+const EDITOR_SHORTCUT_LABELS = new Map([
+    ['<Super><Shift>e', 'Super+Shift+E'],
+]);
+// GNOME settings that can already own the same key combination. Only these
+// keyboard-shortcut settings are read; never the clipboard.
+const SHORTCUT_CONFLICT_SCHEMAS = [
+    'org.gnome.desktop.wm.keybindings',
+    'org.gnome.shell.keybindings',
+    'org.gnome.mutter.keybindings',
+    'org.gnome.mutter.wayland.keybindings',
+    'org.gnome.settings-daemon.plugins.media-keys',
+];
+const CUSTOM_KEYBINDINGS_SCHEMA = 'org.gnome.settings-daemon.plugins.media-keys';
+const CUSTOM_KEYBINDINGS_KEY = 'custom-keybindings';
+const CUSTOM_KEYBINDING_SCHEMA =
+    'org.gnome.settings-daemon.plugins.media-keys.custom-keybinding';
+const CUSTOM_KEYBINDING_PATH =
+    /^\/org\/gnome\/settings-daemon\/plugins\/media-keys\/custom-keybindings\/[A-Za-z0-9_-]{1,64}\/$/;
+const MAX_CUSTOM_KEYBINDINGS = 256;
 const CATEGORY_LABELS = new Map([
     ['EMAIL', 'email address'],
     ['PHONE', 'phone number'],
@@ -401,9 +426,30 @@ class CopyPasteBinIndicator extends PanelMenu.Button {
     }
 
     _addEditorAction() {
-        const item = new PopupMenu.PopupMenuItem(this._t('Edit / anonymize clipboard'));
-        item.connect('activate', () => this._openEditor());
-        this.menu.addMenuItem(item);
+        this._editorItem = new PopupMenu.PopupMenuItem(
+            this._t('Edit / anonymize clipboard')
+        );
+        this._editorItem.connect('activate', () => this._openEditor());
+        this.menu.addMenuItem(this._editorItem);
+    }
+
+    setEditorShortcutState(label, active) {
+        if (label === null) {
+            this._editorItem.label.text = this._t('Edit / anonymize clipboard');
+        } else if (active) {
+            this._editorItem.label.text = this._t(
+                'Edit / anonymize clipboard — {shortcut}',
+                {shortcut: label}
+            );
+        } else {
+            this._editorItem.label.text = this._t(
+                'Edit / anonymize clipboard — shortcut unavailable'
+            );
+        }
+    }
+
+    openEditor() {
+        this._openEditor();
     }
 
     _addImageRedactorAction() {
@@ -2141,6 +2187,127 @@ class CopyPasteBinIndicator extends PanelMenu.Button {
     }
 });
 
+/**
+ * Watches GNOME keyboard-shortcut settings and reports whether a given
+ * accelerator is already assigned there. Mutter does not report such
+ * conflicts when an extension adds a keybinding, so the extension asks
+ * here before registering and re-checks whenever these settings change.
+ * Conflicts owned only by other extensions' own schemas are not visible.
+ */
+class ShortcutConflictMonitor {
+    // onSignal runs synchronously for every settings change, so a conflict
+    // that appears and disappears before the coalesced onChange still
+    // reaches the observer. onChange runs once per idle for the slower work.
+    constructor({onSignal, onChange}) {
+        this._onSignal = onSignal;
+        this._onChange = onChange;
+        this._watched = [];
+        this._customWatched = [];
+        this._customList = null;
+        this._customSchema = null;
+        this._idleId = 0;
+    }
+
+    start() {
+        const source = Gio.SettingsSchemaSource.get_default();
+        if (source === null)
+            return;
+        this._customSchema = source.lookup(CUSTOM_KEYBINDING_SCHEMA, true);
+        for (const id of SHORTCUT_CONFLICT_SCHEMAS) {
+            const schema = source.lookup(id, true);
+            if (schema === null)
+                continue;
+            const settings = new Gio.Settings({settings_schema: schema});
+            const signalId = settings.connect('changed', (_settings, key) => {
+                if (settings === this._customList && key === CUSTOM_KEYBINDINGS_KEY)
+                    this._watchCustomKeybindings();
+                this._settingsChanged();
+            });
+            this._watched.push({settings, schema, signalId});
+            if (id === CUSTOM_KEYBINDINGS_SCHEMA && schema.has_key(CUSTOM_KEYBINDINGS_KEY))
+                this._customList = settings;
+        }
+        this._watchCustomKeybindings();
+    }
+
+    _watchCustomKeybindings() {
+        this._disconnectCustomKeybindings();
+        if (this._customList === null || this._customSchema === null)
+            return;
+        const paths = this._customList.get_strv(CUSTOM_KEYBINDINGS_KEY)
+            .filter(path => CUSTOM_KEYBINDING_PATH.test(path))
+            .slice(0, MAX_CUSTOM_KEYBINDINGS);
+        for (const path of paths) {
+            const settings = new Gio.Settings({
+                settings_schema: this._customSchema,
+                path,
+            });
+            const signalId = settings.connect('changed', () => this._settingsChanged());
+            this._customWatched.push({settings, signalId});
+        }
+    }
+
+    _disconnectCustomKeybindings() {
+        for (const {settings, signalId} of this._customWatched)
+            settings.disconnect(signalId);
+        this._customWatched = [];
+    }
+
+    _settingsChanged() {
+        this._onSignal();
+        this._scheduleChange();
+    }
+
+    _scheduleChange() {
+        if (this._idleId !== 0)
+            return;
+        this._idleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._idleId = 0;
+            this._onChange();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    isTaken(accelerator) {
+        const wanted = normalizeAccelerator(accelerator);
+        if (wanted === null)
+            return false;
+        for (const {settings, schema} of this._watched) {
+            for (const key of schema.list_keys()) {
+                const value = settings.get_value(key);
+                const type = value.get_type_string();
+                let candidates = [];
+                if (type === 'as')
+                    candidates = value.deepUnpack();
+                else if (type === 's')
+                    candidates = [value.deepUnpack()];
+                if (candidates.some(candidate => normalizeAccelerator(candidate) === wanted))
+                    return true;
+            }
+        }
+        for (const {settings} of this._customWatched) {
+            if (normalizeAccelerator(settings.get_string('binding')) === wanted)
+                return true;
+        }
+        return false;
+    }
+
+    destroy() {
+        if (this._idleId !== 0) {
+            GLib.source_remove(this._idleId);
+            this._idleId = 0;
+        }
+        this._disconnectCustomKeybindings();
+        for (const {settings, signalId} of this._watched)
+            settings.disconnect(signalId);
+        this._watched = [];
+        this._customList = null;
+        this._customSchema = null;
+        this._onSignal = () => {};
+        this._onChange = () => {};
+    }
+}
+
 export default class CopyPasteBinExtension extends Extension {
     enable() {
         this._lifecycleGeneration = (this._lifecycleGeneration ?? 0) + 1;
@@ -2149,6 +2316,42 @@ export default class CopyPasteBinExtension extends Extension {
         this._backendProbe = null;
         this._backendCompatible = false;
         this._indicator = null;
+        this._settings = this.getSettings();
+        // Registration decisions live in EditorShortcutController
+        // (shortcut-state.js); only the GNOME calls are injected here.
+        this._editorShortcut = new EditorShortcutController({
+            labels: EDITOR_SHORTCUT_LABELS,
+            delayMs: SHORTCUT_RELEASE_DELAY_MS,
+            schedule: (delayMs, callback) => GLib.timeout_add(
+                GLib.PRIORITY_DEFAULT,
+                delayMs,
+                () => {
+                    callback();
+                    return GLib.SOURCE_REMOVE;
+                }
+            ),
+            cancel: sourceId => GLib.source_remove(sourceId),
+            configured: () => this._configuredEditorShortcut(),
+            isTaken: accelerator => this._shortcutConflicts?.isTaken(accelerator) ?? false,
+            register: () => this._registerEditorShortcut(),
+            unregister: () => Main.wm.removeKeybinding(EDITOR_SHORTCUT_KEY),
+            onChanged: () => this._syncEditorShortcutLabel(),
+        });
+        this._shortcutChangedId = this._settings.connect(
+            `changed::${EDITOR_SHORTCUT_KEY}`,
+            () => this._editorShortcut?.configure()
+        );
+        const conflicts = new ShortcutConflictMonitor({
+            onSignal: () => this._editorShortcut?.observe(),
+            onChange: () => this._editorShortcut?.environmentChanged(),
+        });
+        try {
+            conflicts.start();
+            this._shortcutConflicts = conflicts;
+        } catch (_error) {
+            conflicts.destroy();
+            this._shortcutConflicts = null;
+        }
         this._paths = {
             entryPoint: null,
             editorPath: GLib.build_filenamev([this.path, 'editor.js']),
@@ -2194,6 +2397,7 @@ export default class CopyPasteBinExtension extends Extension {
         this._indicator?.destroy();
         this._indicator = null;
         this._createIndicator({choice: 'system', effective: systemLanguage()});
+        this._editorShortcut?.setAvailable(true);
     }
 
     _showBackendStatus(status, result = null) {
@@ -2262,6 +2466,47 @@ export default class CopyPasteBinExtension extends Extension {
             selected.details
         );
         Main.panel.addToStatusArea(this.uuid, this._indicator);
+        this._syncEditorShortcutLabel();
+    }
+
+    _configuredEditorShortcut() {
+        const shortcuts = this._settings?.get_strv(EDITOR_SHORTCUT_KEY) ?? [];
+        if (shortcuts.length !== 1 || !EDITOR_SHORTCUT_LABELS.has(shortcuts[0]))
+            return null;
+        return shortcuts[0];
+    }
+
+    _registerEditorShortcut() {
+        let actionAdded = false;
+        try {
+            const action = global.display.add_keybinding(
+                EDITOR_SHORTCUT_KEY,
+                this._settings,
+                Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+                () => this._indicator?.openEditor()
+            );
+            if (action === Meta.KeyBindingAction.NONE)
+                return false;
+            actionAdded = true;
+            Main.wm.setCustomKeybindingHandler(
+                EDITOR_SHORTCUT_KEY,
+                Shell.ActionMode.NORMAL,
+                () => this._indicator?.openEditor()
+            );
+            return true;
+        } catch (_error) {
+            if (actionAdded)
+                global.display.remove_keybinding(EDITOR_SHORTCUT_KEY);
+            return false;
+        }
+    }
+
+    _syncEditorShortcutLabel() {
+        if (this._indicator instanceof CopyPasteBinIndicator)
+            this._indicator.setEditorShortcutState(
+                this._editorShortcut?.label ?? null,
+                this._editorShortcut?.active ?? false
+            );
     }
 
     _createIndicator(languageStatus) {
@@ -2283,6 +2528,9 @@ export default class CopyPasteBinExtension extends Extension {
             status => this._replaceIndicator(status)
         );
         Main.panel.addToStatusArea(this.uuid, this._indicator);
+        // Every new menu (first start, language switch, re-enable) must show
+        // the current shortcut state, not the default label.
+        this._syncEditorShortcutLabel();
     }
 
     _replaceIndicator(languageStatus) {
@@ -2300,6 +2548,15 @@ export default class CopyPasteBinExtension extends Extension {
 
     disable() {
         this._lifecycleGeneration = (this._lifecycleGeneration ?? 0) + 1;
+        // Cancels pending waits and removes the binding if it was added.
+        this._editorShortcut?.destroy();
+        this._editorShortcut = null;
+        this._shortcutConflicts?.destroy();
+        this._shortcutConflicts = null;
+        if (this._shortcutChangedId !== 0)
+            this._settings?.disconnect(this._shortcutChangedId);
+        this._shortcutChangedId = 0;
+        this._settings = null;
         this._backendProbe?.destroy();
         this._backendProbe = null;
         this._backendCompatible = false;

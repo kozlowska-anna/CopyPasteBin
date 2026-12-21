@@ -154,6 +154,7 @@ class DebPackagingTests(unittest.TestCase):
         installed = {
             "copypastebin": OLD_VERSION,
             "python3": "3.14.0-1",
+            "gir1.2-adw-1": "1.9.1-1",
             "gir1.2-gdkpixbuf-2.0": "2.44.0-1",
             "gir1.2-glib-2.0": "2.86.0-1",
             "gir1.2-gtk-4.0": "4.20.0-1",
@@ -242,6 +243,7 @@ class DebPackagingTests(unittest.TestCase):
         self.assertNotIn("gnome-shell", backend)
         self.assertNotIn("gir1.2-", backend)
         self.assertIn("copypastebin-backend (= ${binary:Version})", extension)
+        self.assertIn("gir1.2-adw-1", extension)
         self.assertIn("gnome-shell (>= 50~)", extension)
         self.assertIn("gnome-shell (<< 51~)", extension)
         self.assertIn("copypastebin-backend (= ${binary:Version})", complete)
@@ -256,7 +258,8 @@ class DebPackagingTests(unittest.TestCase):
         self.assertIn(
             "EXTENSION_ROOT = debian/gnome-shell-extension-copypastebin", rules
         )
-        self.assertNotIn("glib-compile-schemas", rules)
+        self.assertIn("glib-compile-schemas --strict", rules)
+        self.assertIn("libglib2.0-bin", control)
         self.assertIn('__version__ = "1.2.4"', rules)
         self.assertIn("const VERSION = '1.2.4';", rules)
         self.assertIn('\"version\": 8', rules)
@@ -495,6 +498,7 @@ class DebPackagingTests(unittest.TestCase):
             self.assertIn(f"usr/share/gnome-shell/extensions/{UUID}/backend-probe.js", extension)
             self.assertIn(f"usr/share/gnome-shell/extensions/{UUID}/bridge-worker.js", extension)
             self.assertIn(f"usr/share/gnome-shell/extensions/{UUID}/extension-channel.js", extension)
+            self.assertIn(f"usr/share/gnome-shell/extensions/{UUID}/shortcut-state.js", extension)
             self.assertIn("usr/share/applications/copypastebin.desktop", extension)
             self.assertIn("usr/libexec/copypastebin/refresh-user-icon-cache", extension)
             self.assertNotIn("usr/bin/cpb", extension)
@@ -572,6 +576,14 @@ class DebPackagingTests(unittest.TestCase):
                 extension_file.with_name("metadata.json").read_text(encoding="utf-8")
             )
             self.assertEqual(8, metadata["version"])
+            self.assertEqual(
+                "org.gnome.shell.extensions.copypastebin",
+                metadata["settings-schema"],
+            )
+            self.assertTrue(extension_file.with_name("prefs.js").is_file())
+            self.assertTrue(
+                (extension_file.parent / "schemas" / "gschemas.compiled").is_file()
+            )
             self.assertIn(
                 '__version__ = "1.2.4"',
                 (ROOT / "src" / "copypastebin" / "__init__.py").read_text(
