@@ -17,6 +17,11 @@ import {BackendProbe} from './backend-probe.js';
 import {BACKEND_PROTOCOL_VERSION, resolveBackendPath} from './backend-path.js';
 import {BridgeWorker} from './bridge-worker.js';
 import {detectExtensionChannelState} from './extension-channel.js';
+import {
+    ShortcutSettleGate,
+    SHORTCUT_RELEASE_DELAY_MS,
+    normalizeAccelerator,
+} from './shortcut-state.js';
 import {translate} from './i18n.js';
 
 const ACTIVE = 'CopyPasteBin pause: ACTIVE\n';
@@ -64,22 +69,6 @@ const CUSTOM_KEYBINDING_SCHEMA =
 const CUSTOM_KEYBINDING_PATH =
     /^\/org\/gnome\/settings-daemon\/plugins\/media-keys\/custom-keybindings\/[A-Za-z0-9_-]{1,64}\/$/;
 const MAX_CUSTOM_KEYBINDINGS = 256;
-// After another GNOME shortcut gives up the combination, its owner releases
-// its grab a moment later. Mutter then drops whatever binding is indexed under
-// that combination and does not rebuild, so registering earlier is lost.
-const SHORTCUT_RELEASE_DELAY_MS = 1000;
-const ACCELERATOR_MODIFIER_ALIASES = new Map([
-    ['primary', 'control'],
-    ['ctrl', 'control'],
-    ['control', 'control'],
-    ['shift', 'shift'],
-    ['alt', 'alt'],
-    ['mod1', 'alt'],
-    ['super', 'super'],
-    ['mod4', 'super'],
-    ['meta', 'meta'],
-    ['hyper', 'hyper'],
-]);
 const CATEGORY_LABELS = new Map([
     ['EMAIL', 'email address'],
     ['PHONE', 'phone number'],
@@ -2199,26 +2188,6 @@ class CopyPasteBinIndicator extends PanelMenu.Button {
 });
 
 /**
- * Canonical form of a GTK-style accelerator such as '<Shift><Super>E':
- * known modifier aliases merged, modifiers sorted, key lower-cased.
- * Anything else (empty, malformed, not a string) yields null.
- */
-function normalizeAccelerator(value) {
-    if (typeof value !== 'string')
-        return null;
-    const match = /^((?:<[A-Za-z0-9_]+>)*)([^<>\s]+)$/.exec(value.trim());
-    if (match === null)
-        return null;
-    const modifiers = new Set();
-    for (const [, name] of match[1].matchAll(/<([A-Za-z0-9_]+)>/g)) {
-        const lower = name.toLowerCase();
-        modifiers.add(ACCELERATOR_MODIFIER_ALIASES.get(lower) ?? lower);
-    }
-    const sorted = [...modifiers].sort().map(modifier => `<${modifier}>`);
-    return sorted.join('') + match[2].toLowerCase();
-}
-
-/**
  * Watches GNOME keyboard-shortcut settings and reports whether a given
  * accelerator is already assigned there. Mutter does not report such
  * conflicts when an extension adds a keybinding, so the extension asks
@@ -2346,7 +2315,19 @@ export default class CopyPasteBinExtension extends Extension {
         this._shortcutLabel = null;
         this._shortcutActive = false;
         this._shortcutConflict = false;
-        this._shortcutRetryId = 0;
+        this._shortcutGate = new ShortcutSettleGate({
+            delayMs: SHORTCUT_RELEASE_DELAY_MS,
+            schedule: (delayMs, callback) => GLib.timeout_add(
+                GLib.PRIORITY_DEFAULT,
+                delayMs,
+                () => {
+                    callback();
+                    return GLib.SOURCE_REMOVE;
+                }
+            ),
+            cancel: sourceId => GLib.source_remove(sourceId),
+            onSettled: () => this._configureEditorShortcut(),
+        });
         const conflicts = new ShortcutConflictMonitor(
             () => this._onShortcutEnvironmentChanged()
         );
@@ -2482,7 +2463,6 @@ export default class CopyPasteBinExtension extends Extension {
     }
 
     _configureEditorShortcut() {
-        this._cancelShortcutRetry();
         this._removeEditorShortcut();
         const shortcut = this._configuredEditorShortcut();
         this._shortcutLabel = shortcut === null
@@ -2494,10 +2474,14 @@ export default class CopyPasteBinExtension extends Extension {
             this._syncEditorShortcutLabel();
             return;
         }
-        // Another GNOME shortcut already owns the combination: do not
-        // register, report the shortcut as unavailable and wait for the
-        // conflict monitor to call back once the settings change.
-        this._shortcutConflict = this._isShortcutTaken(shortcut);
+        // Register only when no other GNOME shortcut owns the combination and
+        // none has released it within the last SHORTCUT_RELEASE_DELAY_MS.
+        // Otherwise report the shortcut as unavailable; the conflict monitor
+        // or the gate's timer calls back here once the situation changes.
+        const state = this._shortcutGate?.evaluate(
+            this._isShortcutTaken(shortcut)
+        ) ?? 'conflict';
+        this._shortcutConflict = state !== 'ready';
         if (this._shortcutConflict) {
             this._syncEditorShortcutLabel();
             return;
@@ -2541,39 +2525,13 @@ export default class CopyPasteBinExtension extends Extension {
         const shortcut = this._configuredEditorShortcut();
         if (shortcut === null || !this._backendCompatible)
             return;
-        const conflict = this._isShortcutTaken(shortcut);
-        if (this._shortcutConflict && !conflict) {
-            // The other shortcut is gone from the settings, but its grab may
-            // still be held: register only after it has been released.
-            this._scheduleShortcutRetry();
+        // Nothing to do while the shortcut is registered and still free.
+        if (this._shortcutRegistered && !this._shortcutConflict &&
+            !this._isShortcutTaken(shortcut))
             return;
-        }
-        // Re-register when the conflict appeared or disappeared, or when an
-        // earlier registration did not take effect.
-        if (conflict !== this._shortcutConflict ||
-            (!conflict && !this._shortcutRegistered))
-            this._configureEditorShortcut();
-    }
-
-    _scheduleShortcutRetry() {
-        if (this._shortcutRetryId !== 0)
-            return;
-        this._shortcutRetryId = GLib.timeout_add(
-            GLib.PRIORITY_DEFAULT,
-            SHORTCUT_RELEASE_DELAY_MS,
-            () => {
-                this._shortcutRetryId = 0;
-                this._configureEditorShortcut();
-                return GLib.SOURCE_REMOVE;
-            }
-        );
-    }
-
-    _cancelShortcutRetry() {
-        if (this._shortcutRetryId) {
-            GLib.source_remove(this._shortcutRetryId);
-            this._shortcutRetryId = 0;
-        }
+        // Conflict appeared, persists, or disappeared (the gate then restarts
+        // its wait), or an earlier registration did not take effect.
+        this._configureEditorShortcut();
     }
 
     _removeEditorShortcut() {
@@ -2630,7 +2588,8 @@ export default class CopyPasteBinExtension extends Extension {
 
     disable() {
         this._lifecycleGeneration = (this._lifecycleGeneration ?? 0) + 1;
-        this._cancelShortcutRetry();
+        this._shortcutGate?.destroy();
+        this._shortcutGate = null;
         this._removeEditorShortcut();
         this._shortcutConflicts?.destroy();
         this._shortcutConflicts = null;

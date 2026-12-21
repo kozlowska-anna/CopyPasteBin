@@ -498,6 +498,7 @@ class DebPackagingTests(unittest.TestCase):
             self.assertIn(f"usr/share/gnome-shell/extensions/{UUID}/backend-probe.js", extension)
             self.assertIn(f"usr/share/gnome-shell/extensions/{UUID}/bridge-worker.js", extension)
             self.assertIn(f"usr/share/gnome-shell/extensions/{UUID}/extension-channel.js", extension)
+            self.assertIn(f"usr/share/gnome-shell/extensions/{UUID}/shortcut-state.js", extension)
             self.assertIn("usr/share/applications/copypastebin.desktop", extension)
             self.assertIn("usr/libexec/copypastebin/refresh-user-icon-cache", extension)
             self.assertNotIn("usr/bin/cpb", extension)

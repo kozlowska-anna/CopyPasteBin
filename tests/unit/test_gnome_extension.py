@@ -451,16 +451,31 @@ class GnomeExtensionTests(unittest.TestCase):
             create.index("this._syncEditorShortcutLabel();"),
         )
 
-        # Regression (case A): a combination already owned by another GNOME
-        # shortcut is reported as unavailable, is not registered, and is
-        # re-checked when keyboard-shortcut settings change.
+        # Regression (cases A and B3): registration goes through the settle
+        # gate. Its behaviour (conflict, release delay counted from the last
+        # release, preference toggling, destroy) is executed in
+        # test_shortcut_state.py; here only the wiring is checked.
+        self.assertIn("from './shortcut-state.js';", source)
+        self.assertNotIn("function normalizeAccelerator(", source)
+        self.assertNotIn("_scheduleShortcutRetry", source)
+        self.assertNotIn("_shortcutRetryId", source)
+        enable = source[source.index("    enable() {"):
+                        source.index("    _finishBackendProbe(")]
+        self.assertIn("this._shortcutGate = new ShortcutSettleGate({", enable)
+        self.assertIn("delayMs: SHORTCUT_RELEASE_DELAY_MS,", enable)
+        self.assertIn("cancel: sourceId => GLib.source_remove(sourceId),", enable)
+        self.assertIn("onSettled: () => this._configureEditorShortcut(),", enable)
+
         configure = source[source.index("    _configureEditorShortcut() {"):
                            source.index("    _isShortcutTaken(shortcut) {")]
-        self.assertIn("this._shortcutConflict = this._isShortcutTaken(shortcut);", configure)
-        self.assertLess(
-            configure.index("this._shortcutConflict = this._isShortcutTaken(shortcut);"),
-            configure.index("global.display.add_keybinding("),
-        )
+        evaluate = "const state = this._shortcutGate?.evaluate("
+        self.assertIn(evaluate, configure)
+        self.assertIn("this._isShortcutTaken(shortcut)", configure)
+        self.assertIn("this._shortcutConflict = state !== 'ready';", configure)
+        self.assertLess(configure.index("this._removeEditorShortcut();"),
+                        configure.index(evaluate))
+        self.assertLess(configure.index(evaluate),
+                        configure.index("global.display.add_keybinding("))
         conflict_branch = configure[
             configure.index("if (this._shortcutConflict) {"):
             configure.index("let actionAdded = false;")
@@ -471,33 +486,16 @@ class GnomeExtensionTests(unittest.TestCase):
 
         changed = source[source.index("    _onShortcutEnvironmentChanged() {"):
                          source.index("    _removeEditorShortcut() {")]
-        self.assertIn("conflict !== this._shortcutConflict", changed)
-        self.assertIn("!conflict && !this._shortcutRegistered", changed)
         self.assertIn("this._configureEditorShortcut();", changed)
+        self.assertIn("this._shortcutRegistered && !this._shortcutConflict", changed)
 
-        # Regression (LIVE 1.3.0-1~test1+local1, case B3): when the other
-        # shortcut is removed, its owner releases the grab a moment later and
-        # Mutter drops the binding indexed under that combination. Register
-        # only after a delay, never in the same change notification.
-        released = changed[changed.index("if (this._shortcutConflict && !conflict) {"):
-                           changed.index("// Re-register")]
-        self.assertIn("this._scheduleShortcutRetry();", released)
-        self.assertIn("return;", released)
-        self.assertNotIn("this._configureEditorShortcut();", released)
-        self.assertIn("const SHORTCUT_RELEASE_DELAY_MS = 1000;", source)
-        retry = source[source.index("    _scheduleShortcutRetry() {"):
-                       source.index("    _removeEditorShortcut() {")]
-        self.assertIn("GLib.timeout_add(", retry)
-        self.assertIn("SHORTCUT_RELEASE_DELAY_MS", retry)
-        self.assertIn("if (this._shortcutRetryId !== 0)", retry)
-        self.assertIn("this._configureEditorShortcut();", retry)
-        self.assertIn("GLib.source_remove(this._shortcutRetryId);", retry)
-        self.assertLess(
-            configure.index("this._cancelShortcutRetry();"),
-            configure.index("this._removeEditorShortcut();"),
-        )
-        self.assertIn("this._cancelShortcutRetry();",
-                      source[source.index("    disable() {"):])
+        disable = source[source.index("    disable() {"):]
+        self.assertLess(disable.index("this._shortcutGate?.destroy();"),
+                        disable.index("this._removeEditorShortcut();"))
+
+        state_module = (EXTENSION / "shortcut-state.js").read_text(encoding="utf-8")
+        self.assertIn("export const SHORTCUT_RELEASE_DELAY_MS = 1000;", state_module)
+        self.assertNotIn("import ", state_module)
 
         monitor = source[source.index("class ShortcutConflictMonitor {"):
                          source.index("export default class CopyPasteBinExtension")]
