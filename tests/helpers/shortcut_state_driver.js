@@ -53,20 +53,31 @@ class ManualClock {
  * Simulated GNOME around the real controller, wired the way extension.js
  * wires it:
  * - the preference ('open-editor') calls controller.configure();
- * - settings changes reach environmentChanged() through one coalesced idle
- *   callback, like ShortcutConflictMonitor;
+ * - every settings change calls observe() synchronously and schedules one
+ *   coalesced idle callback to environmentChanged(), like
+ *   ShortcutConflictMonitor; queued changes leave that idle pending;
+ * - a new controller (extension enabled) starts with a full wait, so worlds
+ *   are settled first unless settled: false;
  * - the other owner's grab is really released grabReleaseLag ms after its
  *   setting disappears; a binding registered earlier is silently lost,
  *   as observed LIVE in Mutter;
  * - Mutter may refuse a registration (mutterRefuses).
  */
 class World {
-    constructor({grabReleaseLag = 300, available = true, enabled = true} = {}) {
-        this.clock = new ManualClock();
+    constructor({
+        grabReleaseLag = 300,
+        available = true,
+        enabled = true,
+        settled = true,
+        clock = null,
+        conflict = false,
+        releasedAt = -Infinity,
+    } = {}) {
+        this.clock = clock ?? new ManualClock();
         this.grabReleaseLag = grabReleaseLag;
         this.enabled = enabled;
-        this.conflict = false;
-        this.releasedAt = -Infinity;
+        this.conflict = conflict;
+        this.releasedAt = releasedAt;
         this.bindingAddedAt = null;
         this.registrations = 0;
         this.unregistrations = 0;
@@ -98,9 +109,12 @@ class World {
         });
         if (available)
             this.controller.setAvailable(true);
+        if (settled)
+            this.clock.advance(DELAY);
     }
 
     settingsChanged() {
+        this.controller.observe();
         if (this.idleId !== 0)
             return;
         this.idleId = this.clock.schedule(0, () => {
@@ -109,24 +123,35 @@ class World {
         });
     }
 
-    addConflict() {
+    // queued: the coalesced idle has not run yet when this returns.
+    addConflict({queued = false} = {}) {
         this.conflict = true;
         this.settingsChanged();
-        this.clock.advance(0);
+        if (!queued)
+            this.clock.advance(0);
     }
 
-    removeConflict() {
+    removeConflict({queued = false} = {}) {
         // Removing a shortcut that is not there releases no grab.
         if (this.conflict)
             this.releasedAt = this.clock.now + this.grabReleaseLag;
         this.conflict = false;
         this.settingsChanged();
-        this.clock.advance(0);
+        if (!queued)
+            this.clock.advance(0);
     }
 
     unrelatedSettingChange() {
         this.settingsChanged();
         this.clock.advance(0);
+    }
+
+    destroy() {
+        if (this.idleId !== 0) {
+            this.clock.cancel(this.idleId);
+            this.idleId = 0;
+        }
+        this.controller.destroy();
     }
 
     setEnabled(enabled) {
@@ -248,15 +273,15 @@ const cases = {
     'conflict flapping while the preference is off is still tracked'() {
         const w = new World();
         w.addConflict();
-        w.removeConflict();             // t=0, wait until 1000
+        w.removeConflict();             // +0, wait until +1000
         w.clock.advance(100);
-        w.setEnabled(false);            // t=100
+        w.setEnabled(false);            // +100
         w.clock.advance(800);
-        w.addConflict();                // t=900
+        w.addConflict();                // +900
         w.clock.advance(50);
-        w.removeConflict();             // t=950, real release at 1250
+        w.removeConflict();             // +950, real release at +1250
         w.clock.advance(60);
-        w.setEnabled(true);             // t=1010
+        w.setEnabled(true);             // +1010
         check(w.label() === 'unavailable', 'still waiting after re-enable');
         w.assertConsistent('re-enabled 60 ms after last release');
         w.clock.advance(DELAY);
@@ -295,11 +320,12 @@ const cases = {
         const w = new World();
         w.addConflict();
         w.removeConflict();
+        const start = w.clock.now;
         for (let i = 0; i < 100; i++) {
             w.clock.advance(DELAY * 0.8);
             w.unrelatedSettingChange();
-            if (w.clock.now >= DELAY)
-                check(w.label() === 'active', `active at ${w.clock.now} ms`);
+            if (w.clock.now - start >= DELAY)
+                check(w.label() === 'active', `active ${w.clock.now - start} ms after release`);
             w.assertConsistent(`unrelated change ${i}`);
         }
         check(w.registrations === 2, 'registered once after the conflict, kept afterwards');
@@ -321,6 +347,7 @@ const cases = {
         const w = new World({available: false});
         w.mutterRefuses = true;
         w.controller.setAvailable(true);
+        w.clock.advance(DELAY);
         check(w.label() === 'unavailable', 'refused registration is not active');
         w.assertConsistent('refused');
         w.mutterRefuses = false;
@@ -354,10 +381,11 @@ const cases = {
         };
         for (let i = 0; i < 2000; i++) {
             const r = random();
+            const queued = random() < 0.3;
             if (r < 0.25)
-                w.addConflict();
+                w.addConflict({queued});
             else if (r < 0.5)
-                w.removeConflict();
+                w.removeConflict({queued});
             else if (r < 0.6)
                 w.setEnabled(!w.enabled);
             else if (r < 0.7)
@@ -388,6 +416,69 @@ const cases = {
         gate.observe(false);
         clock.advance(500);
         check(gate.state === 'ready' && settled === 1, 'confirmation did not restart');
+    },
+
+    // Codex review of 3b31c7c: a conflict that appears and disappears before
+    // the coalesced notification runs must still be seen.
+    'conflict flicker inside one coalesced notification is not missed'() {
+        const w = new World();
+        w.addConflict();
+        w.removeConflict();             // +0, wait until +1000
+        w.clock.now += 900;
+        w.addConflict({queued: true});  // +900, idle not run yet
+        w.clock.now += 50;
+        w.removeConflict({queued: true}); // +950, real release at +1250
+        w.clock.advance(60);            // idle and the old deadline pass
+        check(w.label() === 'unavailable', 'still waiting after the flicker');
+        w.assertConsistent('after flicker');
+        w.clock.advance(DELAY);
+        check(w.label() === 'active', 'active a full delay after the last release');
+        w.assertConsistent('after the full delay');
+    },
+
+    'registered binding is re-added after a conflict flicker'() {
+        const w = new World();
+        check(w.label() === 'active', 'starts active');
+        w.addConflict({queued: true});
+        w.removeConflict({queued: true});
+        w.clock.advance(0);
+        check(w.label() === 'unavailable', 'possibly dropped binding not shown active');
+        w.assertConsistent('after flicker');
+        w.clock.advance(DELAY);
+        check(w.label() === 'active', 'binding added again after the wait');
+        check(w.registrations === 2 && w.unregistrations === 1, 'one fresh binding');
+        w.assertConsistent('re-added');
+    },
+
+    'startup waits a full delay before the first registration'() {
+        const w = new World({settled: false});
+        check(w.label() === 'unavailable', 'unavailable right after enable');
+        w.assertConsistent('enable');
+        w.clock.advance(DELAY - 1);
+        check(w.registrations === 0, 'no registration before the delay');
+        w.clock.advance(1);
+        check(w.label() === 'active', 'active after the startup wait');
+        w.assertConsistent('after startup wait');
+    },
+
+    // Codex review of 3b31c7c: disable() and enable() during a wait.
+    'extension re-enabled during a wait does not register early'() {
+        const w = new World();
+        w.addConflict();
+        w.removeConflict();
+        w.clock.advance(60);
+        w.destroy();
+        check(w.bindingAddedAt === null && w.clock.timers.size === 0, 'clean disable');
+        const again = new World({
+            clock: w.clock,
+            settled: false,
+            releasedAt: w.releasedAt,
+        });
+        check(again.label() === 'unavailable', 'new controller waits');
+        again.assertConsistent('re-enabled');
+        again.clock.advance(DELAY);
+        check(again.label() === 'active', 'active after the wait');
+        again.assertConsistent('after the wait');
     },
 
     'accelerator normalization'() {

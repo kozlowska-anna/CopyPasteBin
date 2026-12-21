@@ -476,7 +476,8 @@ class GnomeExtensionTests(unittest.TestCase):
         self.assertIn("unregister: () => Main.wm.removeKeybinding(EDITOR_SHORTCUT_KEY),", enable)
         self.assertIn("onChanged: () => this._syncEditorShortcutLabel(),", enable)
         self.assertIn("() => this._editorShortcut?.configure()", enable)
-        self.assertIn("() => this._editorShortcut?.environmentChanged()", enable)
+        self.assertIn("onSignal: () => this._editorShortcut?.observe(),", enable)
+        self.assertIn("onChange: () => this._editorShortcut?.environmentChanged(),", enable)
         self.assertLess(enable.index("new EditorShortcutController({"),
                         enable.index("new ShortcutConflictMonitor("))
         finish = source[source.index("    _finishBackendProbe("):
@@ -498,7 +499,20 @@ class GnomeExtensionTests(unittest.TestCase):
         self.assertLess(disable.index("this._editorShortcut?.destroy();"),
                         disable.index("this._shortcutConflicts?.destroy();"))
 
+        # Codex review of 3b31c7c: every settings signal is reported to the
+        # controller synchronously, before notifications are coalesced.
+        monitor_class = source[source.index("class ShortcutConflictMonitor {"):
+                               source.index("export default class CopyPasteBinExtension")]
+        signal = monitor_class[monitor_class.index("    _settingsChanged() {"):
+                               monitor_class.index("    _scheduleChange() {")]
+        self.assertLess(signal.index("this._onSignal();"),
+                        signal.index("this._scheduleChange();"))
+        self.assertEqual(2, monitor_class.count("this._settingsChanged();") +
+                         monitor_class.count("this._settingsChanged())"))
+        self.assertNotIn("connect('changed', () => this._scheduleChange())", monitor_class)
+
         state_module = (EXTENSION / "shortcut-state.js").read_text(encoding="utf-8")
+        self.assertIn("startSettling: true,", state_module)
         self.assertIn("export const SHORTCUT_RELEASE_DELAY_MS = 1000;", state_module)
         self.assertIn("export class EditorShortcutController {", state_module)
         self.assertNotIn("import ", state_module)

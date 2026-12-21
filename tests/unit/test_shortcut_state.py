@@ -32,7 +32,7 @@ class ShortcutStateMachineTests(unittest.TestCase):
         )
         self.assertEqual(0, completed.returncode, completed.stderr)
         lines = completed.stdout.strip().splitlines()
-        self.assertEqual("passed 17", lines[-1])
+        self.assertEqual("passed 21", lines[-1])
         for case in (
             "conflict returning cancels the wait",
             "flapping conflict counts the delay from the last release",
@@ -44,6 +44,10 @@ class ShortcutStateMachineTests(unittest.TestCase):
             "refused registration is shown unavailable and retried on the next change",
             "destroy cancels waits and removes the binding",
             "at most one pending wait under any sequence",
+            "conflict flicker inside one coalesced notification is not missed",
+            "registered binding is re-added after a conflict flicker",
+            "startup waits a full delay before the first registration",
+            "extension re-enabled during a wait does not register early",
             "accelerator normalization",
         ):
             with self.subTest(case=case):

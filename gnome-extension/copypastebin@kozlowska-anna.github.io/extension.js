@@ -2195,7 +2195,11 @@ class CopyPasteBinIndicator extends PanelMenu.Button {
  * Conflicts owned only by other extensions' own schemas are not visible.
  */
 class ShortcutConflictMonitor {
-    constructor(onChange) {
+    // onSignal runs synchronously for every settings change, so a conflict
+    // that appears and disappears before the coalesced onChange still
+    // reaches the observer. onChange runs once per idle for the slower work.
+    constructor({onSignal, onChange}) {
+        this._onSignal = onSignal;
         this._onChange = onChange;
         this._watched = [];
         this._customWatched = [];
@@ -2217,7 +2221,7 @@ class ShortcutConflictMonitor {
             const signalId = settings.connect('changed', (_settings, key) => {
                 if (settings === this._customList && key === CUSTOM_KEYBINDINGS_KEY)
                     this._watchCustomKeybindings();
-                this._scheduleChange();
+                this._settingsChanged();
             });
             this._watched.push({settings, schema, signalId});
             if (id === CUSTOM_KEYBINDINGS_SCHEMA && schema.has_key(CUSTOM_KEYBINDINGS_KEY))
@@ -2238,7 +2242,7 @@ class ShortcutConflictMonitor {
                 settings_schema: this._customSchema,
                 path,
             });
-            const signalId = settings.connect('changed', () => this._scheduleChange());
+            const signalId = settings.connect('changed', () => this._settingsChanged());
             this._customWatched.push({settings, signalId});
         }
     }
@@ -2247,6 +2251,11 @@ class ShortcutConflictMonitor {
         for (const {settings, signalId} of this._customWatched)
             settings.disconnect(signalId);
         this._customWatched = [];
+    }
+
+    _settingsChanged() {
+        this._onSignal();
+        this._scheduleChange();
     }
 
     _scheduleChange() {
@@ -2294,6 +2303,7 @@ class ShortcutConflictMonitor {
         this._watched = [];
         this._customList = null;
         this._customSchema = null;
+        this._onSignal = () => {};
         this._onChange = () => {};
     }
 }
@@ -2331,9 +2341,10 @@ export default class CopyPasteBinExtension extends Extension {
             `changed::${EDITOR_SHORTCUT_KEY}`,
             () => this._editorShortcut?.configure()
         );
-        const conflicts = new ShortcutConflictMonitor(
-            () => this._editorShortcut?.environmentChanged()
-        );
+        const conflicts = new ShortcutConflictMonitor({
+            onSignal: () => this._editorShortcut?.observe(),
+            onChange: () => this._editorShortcut?.environmentChanged(),
+        });
         try {
             conflicts.start();
             this._shortcutConflicts = conflicts;

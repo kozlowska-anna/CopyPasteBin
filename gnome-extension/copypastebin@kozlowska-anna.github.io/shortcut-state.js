@@ -54,9 +54,19 @@ export function normalizeAccelerator(value) {
  * cancels it; observations that merely confirm the current state (unrelated
  * settings changes) neither start, restart nor shorten it. When the wait
  * ends, onSettled() is called.
+ *
+ * With startSettling the gate begins in 'settling' with the wait already
+ * running: a freshly started extension does not know whether another
+ * shortcut released the combination just before.
  */
 export class ShortcutSettleGate {
-    constructor({delayMs = SHORTCUT_RELEASE_DELAY_MS, schedule, cancel, onSettled}) {
+    constructor({
+        delayMs = SHORTCUT_RELEASE_DELAY_MS,
+        schedule,
+        cancel,
+        onSettled,
+        startSettling = false,
+    }) {
         this._delayMs = delayMs;
         this._schedule = schedule;
         this._cancel = cancel;
@@ -64,6 +74,8 @@ export class ShortcutSettleGate {
         this._state = 'ready';
         this._timerId = 0;
         this._destroyed = false;
+        if (startSettling)
+            this._startWait();
     }
 
     get state() {
@@ -80,6 +92,10 @@ export class ShortcutSettleGate {
         }
         if (this._state !== 'conflict')
             return;
+        this._startWait();
+    }
+
+    _startWait() {
         this._state = 'settling';
         this._timerId = this._schedule(this._delayMs, () => {
             this._timerId = 0;
@@ -113,7 +129,11 @@ export class ShortcutSettleGate {
  *
  * Every offered combination has its own ShortcutSettleGate, observed on every
  * configuration or environment change even while the shortcut is switched
- * off, so a conflict that comes and goes meanwhile is not forgotten.
+ * off, so a conflict that comes and goes meanwhile is not forgotten. Each
+ * gate starts with a full wait, because a conflict may have ended just
+ * before the extension was (re-)enabled. observe() is cheap and is called
+ * synchronously for every GNOME settings signal; environmentChanged() is
+ * the coalesced follow-up.
  *
  * Injected functions:
  *   configured()        -> offered accelerator chosen by the user, or null;
@@ -156,6 +176,7 @@ export class EditorShortcutController {
                     if (this._configured() === accelerator)
                         this.configure();
                 },
+                startSettling: true,
             }));
         }
     }
@@ -180,6 +201,12 @@ export class EditorShortcutController {
     setAvailable(available) {
         this._available = available;
         this.configure();
+    }
+
+    // Record the current conflict state of every combination, nothing else.
+    observe() {
+        if (!this._destroyed)
+            this._observe();
     }
 
     _observe() {
@@ -231,8 +258,11 @@ export class EditorShortcutController {
         // Registered and still free: keep the working binding untouched.
         if (this._registered && state === 'ready')
             return;
-        // Settling: the gate calls configure() when the wait ends.
-        if (state === 'settling')
+        // Settling without a binding: the gate calls configure() when the wait
+        // ends. A binding still registered while settling may have been
+        // dropped by Mutter when the other owner released its grab, so it is
+        // removed below and added again after the wait.
+        if (state === 'settling' && !this._registered)
             return;
         this.configure();
     }
